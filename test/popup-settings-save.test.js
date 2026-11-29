@@ -31,7 +31,7 @@ const startupHarness = ({ keyWarning = false } = {}) => {
     }
     return controls.get(id);
   };
-  const startup = popup.slice(popup.indexOf("    getActiveTab().then((tab) => {"),
+  const startup = popup.slice(popup.indexOf("    const loadState = "),
     popup.indexOf('    document.querySelectorAll(".tab").forEach', popup.indexOf("  function init()")));
   const keys = popup.slice(popup.indexOf("  function reflectKeys()"), popup.indexOf("  // ---- 共通 ----"));
   const common = popup.slice(popup.indexOf("  function reflectStyleLanguage()"), popup.indexOf("  async function getActiveTab"));
@@ -517,6 +517,68 @@ test("初期読込前のAPIキー保存は変更したプロバイダだけを�
   input.listeners.input();
   input.listeners.blur();
   assert.deepEqual(JSON.parse(JSON.stringify(h.requests[0].message.patch)), { apiKeys: { openai: "draft-key" } });
+});
+
+test("保存応答でキーが入った後、編集していない空のキー欄のblurはapiKeysを送らない", async () => {
+  const h = startupHarness();
+  h.api.bindKeyAutosave();
+  const saved = h.api.save({ targetLang: "en" });
+  h.requests[0].callback({ ok: true, settings: SettingsSchema.normalize({ targetLang: "en", apiKeys: { openai: "sk-saved" } }) });
+  await saved;
+  h.element("key-openai").listeners.blur();
+  assert.equal(h.requests.length, 1, "未編集の欄のblurでキーを空文字で上書きしない");
+});
+
+test("GET_STATE失敗後も、未編集の空のキー欄のblurはapiKeysを送らない", async () => {
+  const h = startupHarness();
+  h.api.bindKeyAutosave();
+  h.api.start();
+  await Promise.resolve();
+  h.requests[0].callback(undefined);
+  const saved = h.api.save({ targetLang: "en" });
+  h.requests[1].callback({ ok: true, settings: SettingsSchema.normalize({ targetLang: "en", apiKeys: { openai: "sk-saved" } }) });
+  await saved;
+  h.element("key-openai").listeners.blur();
+  assert.equal(h.requests.length, 2);
+});
+
+test("GET_STATEが失敗したら控えめに再試行し、回数に上限がある", async () => {
+  const h = startupHarness();
+  h.api.start();
+  await Promise.resolve();
+  let attempts = 0;
+  while (h.requests.length > attempts && attempts < 10) {
+    attempts = h.requests.length;
+    h.requests[attempts - 1].callback(undefined);
+    h.runTimers();
+    await Promise.resolve();
+  }
+  assert.ok(h.requests.length >= 2, "再試行する");
+  assert.ok(h.requests.length <= 5, "無限に再試行しない");
+  assert.ok(h.requests.every(r => r.message.action === "GET_STATE"));
+});
+
+test("provider切替の保存応答が来たら、draftのないキー欄へ保存値を入れる", async () => {
+  const h = startupHarness();
+  h.api.bindKeyAutosave();
+  const saved = h.api.save({ provider: "xai" });
+  h.requests[0].callback({ ok: true, settings: SettingsSchema.normalize({ provider: "xai", apiKeys: { xai: "xai-saved", openai: "sk-saved" } }) });
+  await saved;
+  assert.equal(h.element("key-xai").value, "xai-saved");
+  assert.equal(h.element("key-openai").value, "sk-saved");
+});
+
+test("利用者が意図して欄を空にしたときは空文字を送る", async () => {
+  const h = startupHarness();
+  h.api.bindKeyAutosave();
+  const saved = h.api.save({ targetLang: "en" });
+  h.requests[0].callback({ ok: true, settings: SettingsSchema.normalize({ apiKeys: { openai: "sk-saved" } }) });
+  await saved;
+  const input = h.element("key-openai");
+  input.value = "";
+  input.listeners.input();
+  input.listeners.blur();
+  assert.deepEqual(JSON.parse(JSON.stringify(h.requests[1].message.patch)), { apiKeys: { openai: "" } });
 });
 
 test("除外リストの保存応答は保存中に追記した入力を上書きしない", async () => {

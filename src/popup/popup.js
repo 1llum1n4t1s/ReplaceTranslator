@@ -294,9 +294,11 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       if (!inp) return;
       inp.addEventListener("input", () => settingsDrafts.add(elId));
       inp.addEventListener("blur", () => {
+        // 入力されていない欄は保存しない (反映前の空欄で保存済みキーを空文字に上書きしない)
+        if (!settingsDrafts.has(elId)) return;
         const val = inp.value.trim();
         const cur = (state.settings.apiKeys && state.settings.apiKeys[provider]) || "";
-        if (val === cur) return; // 変化なしは保存もチェック表示もしない
+        if (val === cur) { settingsDrafts.delete(elId); return; } // 変化なしは保存もチェック表示もしない
         save({ apiKeys: { [provider]: val } }, () => {
           if (inp.value.trim() === val) settingsDrafts.delete(elId);
           flashSaved(elId);
@@ -385,6 +387,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
         if (res && res.settings) {
           state.settings = res.settings;
           hasSavedSettings = true;
+          if (!failed) reflectKeys(); // 保存済みキーを、入力中でない欄へ反映する (失敗時は再試行用に入力を残す)
         }
         else if (failed) {
           for (const key of Object.keys(patch)) state.settings[key] = previous[key];
@@ -753,15 +756,21 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
 
     // 自タブの直近翻訳エラーも受け取りたいので tabId を添えて状態を取得する。
     // (自動翻訳/FAB でエラーが出た後にこの popup を開くと、揮発した error イベントは逃すが last-error で再表示できる。)
-    getActiveTab().then((tab) => {
-      chrome.runtime.sendMessage({ action: Actions.GET_STATE, tabId: tab && tab.id }, async (res) => {
-        if (res && res.ok) {
-          // 操作後の初期応答は古い可能性がある。保存応答を正本にし、初期値を採用しない。
-          await reflectAfterSaves(res.settings);
-          if (saveRevision === 0 && res.lastError) setStatus(errorText(res.lastError)); // 保存エラー表示も巻き戻さない
-        }
+    // 失敗時は最大3回、1秒ずつ間隔を空けて再試行する (Service Worker 起動待ちの取りこぼし対策)。
+    const loadState = (attempt) => {
+      getActiveTab().then((tab) => {
+        chrome.runtime.sendMessage({ action: Actions.GET_STATE, tabId: tab && tab.id }, async (res) => {
+          if (res && res.ok) {
+            // 操作後の初期応答は古い可能性がある。保存応答を正本にし、初期値を採用しない。
+            await reflectAfterSaves(res.settings);
+            if (saveRevision === 0 && res.lastError) setStatus(errorText(res.lastError)); // 保存エラー表示も巻き戻さない
+          } else if (attempt < 3) {
+            window.setTimeout(() => loadState(attempt + 1), 1000);
+          }
+        });
       });
-    });
+    };
+    loadState(0);
 
     document.querySelectorAll(".tab").forEach((t) => {
       t.addEventListener("click", () => switchTab(t.dataset.tab));
