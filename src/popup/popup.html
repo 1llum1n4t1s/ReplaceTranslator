@@ -17,16 +17,16 @@
   </header>
 
   <nav class="tabs" role="tablist">
-    <button class="tab is-active" type="button" role="tab" data-tab="translate" aria-selected="true" data-i18n="tabTranslate">Translate</button>
-    <button class="tab" type="button" role="tab" data-tab="quick" aria-selected="false" data-i18n="tabQuick">Quick</button>
-    <button class="tab" type="button" role="tab" data-tab="api" aria-selected="false" data-i18n="tabApi">API settings</button>
-    <button class="tab" type="button" role="tab" data-tab="blacklist" aria-selected="false" data-i18n="tabBlacklist">Exclusions</button>
+    <button class="tab is-active" type="button" role="tab" id="tab-translate" aria-controls="pane-translate" data-tab="translate" aria-selected="true" tabindex="0" data-i18n="tabTranslate">Translate</button>
+    <button class="tab" type="button" role="tab" id="tab-quick" aria-controls="pane-quick" data-tab="quick" aria-selected="false" tabindex="-1" data-i18n="tabQuick">Quick</button>
+    <button class="tab" type="button" role="tab" id="tab-api" aria-controls="pane-api" data-tab="api" aria-selected="false" tabindex="-1" data-i18n="tabApi">API settings</button>
+    <button class="tab" type="button" role="tab" id="tab-blacklist" aria-controls="pane-blacklist" data-tab="blacklist" aria-selected="false" tabindex="-1" data-i18n="tabBlacklist">Exclusions</button>
     <span class="tab-ink" aria-hidden="true"></span>
   </nav>
 
   <main class="body">
     <!-- 翻訳タブ -->
-    <section class="pane is-active" data-pane="translate">
+    <section class="pane is-active" id="pane-translate" role="tabpanel" aria-labelledby="tab-translate" data-pane="translate">
       <div class="row two">
         <div class="col">
           <label class="lbl" for="source" data-i18n="labelSource">From</label>
@@ -160,7 +160,7 @@
     </section>
 
     <!-- クイック翻訳タブ -->
-    <section class="pane" data-pane="quick">
+    <section class="pane" id="pane-quick" role="tabpanel" aria-labelledby="tab-quick" data-pane="quick">
       <!-- クイック翻訳: ページ翻訳とは独立した言語設定を使う。 -->
       <div class="qt" id="qt">
         <div class="qt-head">
@@ -182,6 +182,7 @@
             </div>
           </div>
           <p class="switch-desc" data-i18n="qtLanguagesHelp">These languages are saved separately from automatic and manual page translation.</p>
+          <div id="quick-save-state" class="save-state" role="status" aria-live="polite"></div>
           <div class="qt-wrap">
             <textarea class="qt-in" id="qt-in" aria-label="Text to translate" rows="3" maxlength="6000" spellcheck="false" placeholder="Type or paste here (does not translate the page)" data-i18n-attr="aria-label:qtInputLabel;placeholder:qtPlaceholder"></textarea>
             <div class="qt-mid" aria-hidden="true">
@@ -190,7 +191,7 @@
             </div>
             <div class="qt-out" id="qt-out" data-ph="Translation appears here" aria-live="polite"></div>
             <div class="qt-foot">
-              <span class="qt-count" id="qt-count">0 / 5,000</span>
+              <span class="qt-count" id="qt-count"></span>
               <span class="grow"></span>
               <button class="qt-mini" id="qt-speak-in" type="button" data-i18n="qtSpeakIn" title="Speak the source text (click again to stop)" data-i18n-attr="title:qtSpeakInTitle">🔊 Source</button>
               <button class="qt-mini" id="qt-speak-out" type="button" data-i18n="qtSpeakOut" title="Speak the translation (click again to stop)" data-i18n-attr="title:qtSpeakOutTitle">🔊 Result</button>
@@ -204,8 +205,10 @@
     </section>
 
     <!-- API設定タブ (サービス選択 + API キー + モデルを統合) -->
-    <section class="pane" data-pane="api">
+    <section class="pane" id="pane-api" role="tabpanel" aria-labelledby="tab-api" data-pane="api">
       <p class="note" data-i18n="optionsLead">Enter your own API key for each provider. Keys are stored locally in this browser and are sent only to that provider's API when translating.</p>
+      <!-- 保存の失敗をこのタブ内に出す (失敗時は目に見える文言、キー保存成功時は支援技術向けに視覚的に隠した「保存済み」) -->
+      <div id="api-save-state" class="save-state" role="status" aria-live="polite"></div>
 
       <div id="provider-list" class="provider-list" role="radiogroup" aria-label="Translation service" data-i18n-attr="aria-label:providerListLabel">
         <!-- OpenAI -->
@@ -381,13 +384,13 @@
 
       <div class="row hidden" id="model-row">
         <div class="model-head">
-          <span class="lbl" data-i18n="labelModel">Model</span>
+          <span class="lbl" id="model-list-label" data-i18n="labelModel">Model</span>
           <button id="refresh-models" class="refresh-btn" type="button" title="Fetch the latest models (API key required)" data-i18n-attr="title:modelRefreshTitle">
             <span class="refresh-ico" aria-hidden="true">↻</span>
             <span data-i18n="modelRefresh">Refresh</span>
           </button>
         </div>
-        <div id="model-list" class="model-list"></div>
+        <div id="model-list" class="model-list" role="radiogroup" aria-labelledby="model-list-label"></div>
         <div id="reasoning-effort-row" class="reasoning-effort hidden">
           <div class="reasoning-effort-head">
             <label class="lbl" for="reasoning-effort" data-i18n="labelReasoningEffort">Reasoning effort</label>
@@ -401,7 +404,7 @@
     </section>
 
     <!-- 自動翻訳ブラックリストタブ -->
-    <section class="pane" data-pane="blacklist">
+    <section class="pane" id="pane-blacklist" role="tabpanel" aria-labelledby="tab-blacklist" data-pane="blacklist">
       <div class="blacklist-card">
         <div class="blacklist-head">
           <h2 class="blacklist-title" id="blacklist-title" data-i18n="blacklistTitle">Auto-translate blacklist</h2>

@@ -17,6 +17,12 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   const state = { settings: SettingsSchema.normalize({}) };
   const msg = ExtUtil.tr; // i18n 取得 (actions.js の共有実装)
 
+  // 数値は表示言語で整形する。引数なしの toLocaleString() はブラウザ既定ロケールを使い、popup で選んだ
+  // 表示言語とずれる。ui-localizer.js が差し替えた chrome.i18n.getUILanguage() は選択中の表示言語を返す。
+  function formatNumber(value) {
+    try { return new Intl.NumberFormat(chrome.i18n.getUILanguage()).format(value); } catch (_e) { return String(value); }
+  }
+
   function applyI18n() {
     // data-i18n / data-i18n-attr の置換は共通モジュール (ui-localizer.js) が行う。
     // <html lang> は applyDocumentLang() が選択言語に合わせる (共有サポート部品 src/shared/kagayoi-support-*.js が
@@ -36,11 +42,28 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       const active = t.dataset.tab === name;
       t.classList.toggle("is-active", active);
       t.setAttribute("aria-selected", active ? "true" : "false");
+      t.setAttribute("tabindex", active ? "0" : "-1"); // roving tabindex: Tab で入れるのは選択中のタブだけ
       if (active) moveInk(t);
     });
     document.querySelectorAll(".pane").forEach((p) => {
       p.classList.toggle("is-active", p.dataset.pane === name);
     });
+  }
+  // WAI-ARIA APG の Tabs パターン: ←/→ で前後 (端は反対側へ循環)、Home/End で先頭/末尾のタブへ移り、そのまま選択する。
+  const TAB_STEP = { ArrowLeft: -1, ArrowRight: 1 };
+  function tabKeyTarget(key, index, count) {
+    if (key === "Home") return 0;
+    if (key === "End") return count - 1;
+    return Object.hasOwn(TAB_STEP, key) ? (index + TAB_STEP[key] + count) % count : -1;
+  }
+  function onTabKeydown(e) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return; // ブラウザの戻る (Alt+←) などを奪わない
+    const tabs = [...document.querySelectorAll(".tab")];
+    const next = tabKeyTarget(e.key, tabs.indexOf(e.currentTarget), tabs.length);
+    if (next < 0) return;
+    e.preventDefault();
+    tabs[next].focus();
+    switchTab(tabs[next].dataset.tab);
   }
 
   function option(value, label) {
@@ -98,7 +121,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   // ---- API設定タブ: 動的モデル一覧 (新しい順10件 + コスト相対バー) ----
   function reasoningEffortLabel(value) {
     if (/^budget:\d+$/.test(value)) {
-      return `${Number(value.slice("budget:".length)).toLocaleString()} ${msg("effortTokenUnit", "tokens")}`;
+      return `${formatNumber(Number(value.slice("budget:".length)))} ${msg("effortTokenUnit", "tokens")}`;
     }
     const labels = {
       none: ["effortNone", "None"], minimal: ["effortMinimal", "Minimal"], low: ["effortLow", "Low"],
@@ -156,6 +179,10 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       const item = document.createElement("button");
       item.type = "button";
       item.className = "model-item" + (m.id === currentId ? " selected" : "");
+      // 単一選択の一覧なので、プロバイダカードと同じ radio (button + role="radio" + aria-checked) で選択状態を伝える。
+      // 選択のたびに renderModelList が一覧を作り直すため、aria-checked もここで毎回確定する。
+      item.setAttribute("role", "radio");
+      item.setAttribute("aria-checked", m.id === currentId ? "true" : "false");
 
       const name = document.createElement("span");
       name.className = "mi-name";
@@ -280,6 +307,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   }
   // API キー欄はフォーカスが外れたら(blur)自動保存する。保存できたらその欄に緑チェックを一瞬出す。
   function flashSaved(id) {
+    announceSaved("api"); // 緑チェック (.saved-mark) は aria-hidden なので、支援技術へは live region で伝える
     const kf = $(id).closest(".provider-card");
     const mark = kf && kf.querySelector(".saved-mark");
     if (!mark) return;
@@ -376,8 +404,46 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   const settingsDrafts = new Set(); // 再描画で未保存の入力を上書きしない
   let blacklistSaveTimer = null;
   let blacklistBaseline = [];
+
+  // 保存結果の表示先は、操作したタブの中に置く (翻訳タブの #status だけでは、API・クイック翻訳タブの失敗が見えない)。
+  // 除外リストは saveBlacklist が自分の #blacklist-save-state へ出す。それ以外 (翻訳タブの各設定) は従来どおり #status。
+  const SAVE_AREAS = [
+    { id: "api", keys: ["provider", "apiKeys", "models", "reasoningEfforts"] },
+    { id: "quick", keys: ["quickSourceLang", "quickTargetLang"] },
+    { id: "blacklist", keys: ["autoTranslateBlacklistChanges"] },
+  ];
+  const saveAreaOf = (patch) => (SAVE_AREAS.find((a) => a.keys.some((k) => Object.hasOwn(patch, k))) || { id: "translate" }).id;
+  const saveFailedText = () => msg("settingsSaveFailed", "Could not save settings. Check browser sync and storage limits, then try again.");
+  let savedAnnounceTimer = null;
+  function setSaveState(area, text, isError) {
+    const el = $(`${area}-save-state`);
+    if (!el) return;
+    el.classList.toggle("is-error", isError);
+    el.textContent = text;
+    if (isError && el.scrollIntoView) el.scrollIntoView({ block: "nearest" }); // キー欄が画面外でも失敗が見える位置へ
+  }
+  // キー保存成功の「保存済み」を支援技術へ伝える (視覚的には .saved-mark が担う)。失敗表示は上書きしない。
+  function announceSaved(area) {
+    setSaveState(area, msg("optSaved", "Saved"), false);
+    window.clearTimeout(savedAnnounceTimer);
+    savedAnnounceTimer = window.setTimeout(() => {
+      if (!$(`${area}-save-state`).classList.contains("is-error")) setSaveState(area, "", false);
+    }, 1300);
+  }
+  function reportSaveFailure(area) {
+    if (area === "blacklist") return;
+    if (area === "translate") setStatus(saveFailedText());
+    else setSaveState(area, saveFailedText(), true);
+  }
+  function clearSaveFailure(area) {
+    if (area === "blacklist") return;
+    if (area === "translate") {
+      if ($("status").textContent === saveFailedText()) setStatus(""); // 翻訳の進捗・結果の文言は消さない
+    } else setSaveState(area, "", false);
+  }
   function save(patch, after) {
     saveRevision++;
+    const area = saveAreaOf(patch);
     const previous = state.settings;
     state.settings = SettingsSchema.mergePatch(state.settings, patch); // 楽観更新 (UI 即応)
     // 全体ではなく patch (変更分) だけ送り、background が保管値にマージする (他経路の変更を巻き戻さない)
@@ -394,9 +460,11 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
         }
         if (failed) {
           restoreSavedControls(patch);
-          setStatus(msg("settingsSaveFailed", "Could not save settings. Check browser sync and storage limits, then try again."));
+          reportSaveFailure(area);
+        } else {
+          clearSaveFailure(area); // 後続の保存が成功したら、そのタブの古い失敗表示は消す
+          if (after) after();
         }
-        else if (after) after();
         resolve(!failed);
       });
     });
@@ -470,7 +538,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       }
       $("blacklist-save-state").textContent = msg("blacklistSaved", "Saved");
     });
-    if (!saved) $("blacklist-save-state").textContent = msg("settingsSaveFailed", "Could not save settings. Check browser sync and storage limits, then try again.");
+    if (!saved) $("blacklist-save-state").textContent = saveFailedText();
     return saved;
   }
 
@@ -599,9 +667,10 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
 
     function setCount() {
       const n = inEl.value.length;
-      countEl.textContent = `${n.toLocaleString()} / 5,000`;
+      countEl.textContent = `${formatNumber(n)} / ${formatNumber(MAX)}`;
       countEl.classList.toggle("over", n > MAX);
     }
+    setCount(); // 初期表示も上限 MAX と表示言語から作る (HTML に上限を直書きしない)
     function render(text, isErr) {
       resetCopy(); // 訳文が変わったら旧訳文のコピー完了を表示しない
       outEl.classList.toggle("err", Boolean(isErr));
@@ -760,7 +829,9 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     const loadState = (attempt) => {
       getActiveTab().then((tab) => {
         chrome.runtime.sendMessage({ action: Actions.GET_STATE, tabId: tab && tab.id }, async (res) => {
-          if (res && res.ok) {
+          // lastError を読まないと Chrome が "Unchecked runtime.lastError" を出す。読んだ上で失敗として扱い、再試行へ流す。
+          const failed = Boolean(chrome.runtime.lastError) || !res || !res.ok;
+          if (!failed) {
             // 操作後の初期応答は古い可能性がある。保存応答を正本にし、初期値を採用しない。
             await reflectAfterSaves(res.settings);
             if (saveRevision === 0 && res.lastError) setStatus(errorText(res.lastError)); // 保存エラー表示も巻き戻さない
@@ -774,6 +845,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
 
     document.querySelectorAll(".tab").forEach((t) => {
       t.addEventListener("click", () => switchTab(t.dataset.tab));
+      t.addEventListener("keydown", onTabKeydown);
     });
     moveInk(document.querySelector(".tab.is-active"));
 

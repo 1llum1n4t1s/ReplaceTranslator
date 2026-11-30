@@ -1,0 +1,12 @@
+# ページ言語の解決と混在言語の翻訳
+
+## 翻訳元の解決
+- `sourceLang:"auto"` は translator.js の `detectPageLang()` がページ主要言語へ解決してから `TRANSLATE_BATCH` に載せる。実テキストの `chrome.i18n.detectLanguage`(CLD) を優先し、`html lang` は補助。`Lang.normalizeCode` で `ja-JP`→`ja`、`zh`→`zh-Hans` 等へ正規化する。返り値は `{lang, langs}`（各言語の割合を含む）。
+- 自動翻訳では、ページ言語=翻訳先で非翻訳先言語の混在が少ないページは翻訳しない（日本語ページの英語メニュー断片を巻き込まず、API 呼び出しもゼロ）。
+- 非翻訳先の言語が CLD で合計 50% 以上混在するページは skip せず、`sourceLang` を確定させず `auto` のまま残し、`buildSystemPrompt` の「target 以外を翻訳」で本文を拾う。主要言語が翻訳先でないときだけ `sourceLang` を確定する。
+- popup の翻訳ボタン / FAB / 右クリックの手動翻訳は `manual:true` を translator まで伝播し、同一言語・混在率フィルターだけをバイパスする（小さい iframe の文字数フィルターは維持）。メインフレームは `skipped` を通知し、SW の `handleFrameProgress` は他フレームが翻訳中でないときだけ中継する。FAB は未翻訳状態へ、popup は `statusSameLang` を表示する。iframe の skip は静かに終わる。
+
+## 混在言語のピンポイント翻訳
+- `providers.js` の `buildSystemPrompt` が「すでに target 言語の要素はそのまま、同数同順 JSON で返す」と LLM に指示する。
+- 翻訳元が確定しているとき（ユーザー明示 or ページ言語検出）は「source 言語の要素だけ翻訳し他言語はそのまま」、未確定のときだけ「target 以外を翻訳」。
+- クライアント側は `accept()` で数値/記号/URL/1文字や対象外 subtree を事前除外する。除外範囲と閲覧専用本文の例外は DESIGN.md「重要な不変条件」に従う。

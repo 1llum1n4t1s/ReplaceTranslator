@@ -69,4 +69,21 @@ const workerLibScripts = () => {
   return libs;
 };
 
-module.exports = { ROOT, functionSource, workerLibScripts };
+/**
+ * source から startMarker の位置〜その後ろにある endMarker の直前までを切り出す (end は含まない)。
+ * 印が無い・終了印が開始印より前にしか無い場合は、印の名前付きで失敗させる。
+ * indexOf が -1 を返したまま slice すると、空文字や末尾までの別範囲を黙って評価してしまうため。
+ */
+const sourceBetween = (source, startMarker, endMarker) => {
+  const start = source.indexOf(startMarker);
+  if (start < 0) assert.fail(`開始印が見つからない: ${startMarker}`);
+  const end = source.indexOf(endMarker, start + startMarker.length);
+  if (end < 0) assert.fail(`終了印が開始印より後に見つからない: ${endMarker} (開始印: ${startMarker})`);
+  return source.slice(start, end);
+};
+
+/** src/service_worker.js の設定保存〜同期の実装範囲 (saveSettings から「既存インストール移行」の手前まで)。 */
+const settingsSyncImplementation = (source) =>
+  sourceBetween(source, "  async function saveSettings(", "  // 既存インストール移行 / SW 再起動時に CONTENT_FLAGS");
+
+module.exports = { ROOT, functionSource, workerLibScripts, sourceBetween, settingsSyncImplementation };

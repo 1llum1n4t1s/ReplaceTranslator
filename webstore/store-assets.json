@@ -1,6 +1,6 @@
 {
   "brand": "Replace AI Translator API",
-  "icon": "icons/icon.svg",
+  "icon": "webstore/icon.svg",
   "extensionDir": ".",
   "palette": {
     "primary": "#2F6FD6",

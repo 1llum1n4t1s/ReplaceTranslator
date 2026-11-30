@@ -953,7 +953,6 @@
     setReasoningModels,
     parseCatalogModels,
     buildRequest,
-    extractContent,
     extractTranslations,
     parseResponse,
     streamDelta,
@@ -962,8 +961,6 @@
     buildModelsRequest,
     parseModels,
     filterTranslationModels,
-    buildImagePrompt,
-    buildImagePromptGemini,
     buildImageRequest,
     parseImageResult,
   });

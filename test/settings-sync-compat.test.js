@@ -17,9 +17,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { SettingsSchema, StorageKeys, SettingsSync: S } = require("./_load-actions.js");
+const { settingsSyncImplementation } = require("./_source.js");
 
 const source = fs.readFileSync(path.join(__dirname, "../src/service_worker.js"), "utf8");
-const implementation = source.slice(source.indexOf("  async function saveSettings("), source.indexOf("  // 既存インストール移行 / SW 再起動時に CONTENT_FLAGS"));
+const implementation = settingsSyncImplementation(source);
 const FIXTURE = path.join(__dirname, "fixtures", "settings-sync-v1.0.33");
 const J = value => JSON.parse(JSON.stringify(value));
 const same = (a, b) => assert.equal(JSON.stringify(a), JSON.stringify(b));

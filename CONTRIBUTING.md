@@ -16,7 +16,7 @@
 - `src/content/fab.js` + `fab.css` — 全ページ右端の翻訳タブ（レール型タブ形状・表面はアプリ専用「朱の栞」＝生成りの和紙×墨×朱・ホバーでせり出し・縦ドラッグ移動・ダーク対応）
 - `src/content/image-translator.js` + `image-translator.css` — 画像内テキストの翻訳オーバーレイ（ホバー/右クリックの手動・LLM vision）
 - `src/popup/` — ポップアップ UI（4タブ「翻訳 / クイック翻訳 / API設定 / 除外リスト」。設定は popup に統合済み、options ページは廃止）
-- `icons/` — `icon.svg`（原本）+ commit 済み `icon{16,48,128}.png`
+- `icons/` — commit 済み `icon{16,48,128}.png`（原本 `icon.svg` はストア画像用として `webstore/icon.svg`）
 - `_locales/{en,ja}/messages.json` — i18n
 - `test/` — Bun の node:test 互換テスト（`bun test`。共有ヘルパーは `_source.js` / `_load-actions.js` / `_worker-harness.js`）
 - `webstore/` — ストア掲載素材（共通キット `vitrina/` + `store-assets.json` + `fixtures/` + `store-assets.steps.mjs` → `images/<locale>/`（9言語）、CWS/AMO listing テキスト）
@@ -43,10 +43,10 @@ content / Service Worker などの実ソースを検証します。実 DOM + chr
 ## ビルド
 アイコン（`icons/icon{16,48,128}.png`）は commit 済みなのでビルド時生成は不要です。
 ```
-powershell -File zip.ps1         # 単一 manifest.json から Chrome zip + Firefox xpi を生成 (Windows)
+pwsh -NoProfile -File zip.ps1    # 単一 manifest.json から Chrome zip + Firefox xpi を生成 (Windows、PowerShell 7+)
 ./zip.sh                         # 同上 (Unix / macOS)
 ```
-`zip.ps1 chrome` / `zip.sh firefox` のように対象を絞ることもできます。
+`pwsh -NoProfile -File zip.ps1 -Target chrome` / `./zip.sh firefox` のように対象を絞ることもできます。
 
 ### ストア掲載スクリーンショット
 ```

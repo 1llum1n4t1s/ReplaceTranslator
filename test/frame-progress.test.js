@@ -115,6 +115,40 @@ test("done watchdog の猶予切れ partial は未完フレームに帰属し、
   assert.deepEqual(p.relayed(), ["progress", "done:false"]);
 });
 
+test("partialResolved の done は先の done(partial) を解除して中継するが、watchdog が付けた partial は残す", async () => {
+  const p = progressHarness();
+  const timers = [];
+  p.h.context.setTimeout = fn => { timers.push(fn); return timers.length; };
+  // フレーム 0 が done(partial) の後、再試行で未訳を解消して done(partialResolved) を送り直す。
+  await p.send(0, "progress");
+  await p.send(0, "done", { partial: true });
+  assert.deepEqual(p.relayed(), ["progress", "done:true"]);
+  p.clear();
+  await p.send(0, "done", { partialResolved: true });
+  assert.deepEqual(p.relayed(), ["done:false"]);
+  p.clear();
+  // 解除された後に別フレームが完了しても partial は戻らない。
+  await p.send(2, "progress");
+  await p.send(2, "done");
+  assert.deepEqual(p.relayed(), ["done:false"]);
+  p.clear();
+  // watchdog が未完フレーム 3 に付けた partial は、後の done(partialResolved) でも消えない。
+  await p.send(3, "progress");
+  await p.send(0, "progress");
+  await p.send(0, "done");
+  timers.pop()();
+  assert.equal(p.h.partials.at(-1).partial, true);
+  p.clear();
+  await p.send(3, "done", { partialResolved: true });
+  assert.deepEqual(p.relayed(), ["done:true"]);
+  p.clear();
+  // フレーム 3 が新 run に入れば記録も消え、その run の partialResolved が効く。
+  await p.send(3, "progress");
+  await p.send(3, "done", { partial: true });
+  await p.send(3, "done", { partialResolved: true });
+  assert.deepEqual(p.relayed().slice(-1), ["done:false"]);
+});
+
 test("サブフレームの新runが done を出さずに無言終了しても、done watchdog で loading 張り付きを解く", async () => {
   const p = progressHarness();
   const timers = [];

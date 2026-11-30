@@ -46,9 +46,8 @@ $ErrorActionPreference = "Stop"
 Write-Host "拡張機能パッケージを生成中... (Target: $Target)" -ForegroundColor Cyan
 Write-Host ""
 
-# Windows PowerShell 5.1 でも動くよう ?? (PS7+) は使わず明示的にフォールバックする
-$scriptDir = if ($PSScriptRoot) { $PSScriptRoot } elseif ($MyInvocation.MyCommand.Path) { Split-Path -Parent $MyInvocation.MyCommand.Path } else { $PWD.Path }
-if ($scriptDir) { Set-Location $scriptDir }
+# pwsh -File での起動が前提（$PSScriptRoot は常に入る）
+Set-Location -LiteralPath $PSScriptRoot
 bun run deps
 if ($LASTEXITCODE -ne 0) { throw "Dependency installation failed." }
 bun --bun run sync:support
@@ -56,7 +55,7 @@ if ($LASTEXITCODE -ne 0) { throw "Support synchronization failed." }
 
 # Chrome/Firefox 両 variant と CI の同梱ディレクトリは package-dirs.txt を正本にする。
 # manifest.json は variant 別(Chrome=純正 / Firefox=生成)なので含めず Build-Package 内で個別に扱う。
-$PkgDirs = (Get-Content -LiteralPath (Join-Path $scriptDir "package-dirs.txt") -Raw).Trim() -split '\s+'
+$PkgDirs = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "package-dirs.txt") -Raw).Trim() -split '\s+'
 
 function Build-Package {
     param(

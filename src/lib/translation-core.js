@@ -253,7 +253,6 @@
   const AutoTranslateBlacklist = Object.freeze({
     normalize: normalizeAutoTranslateBlacklist,
     matches: autoTranslateBlacklistMatches,
-    matchingPatterns: matchingAutoTranslatePatterns,
     sitePattern: autoTranslateSitePattern,
     toggleSite: toggleAutoTranslateSite,
   });
@@ -481,6 +480,13 @@
       const sz = state && Number(state.size);
       return (sz && sz >= this.MIN && sz <= this.MAX) ? sz : this.DEFAULT;
     },
+    // 非ストリームの 60 秒タイムアウト後の縮小。失敗した実 batch の半分を上限にする (冪等: 同時に何本タイムアウトしても、
+    // 同じ入力なら同じ結果で、next() のように呼ぶたび半減しない)。throughput は 0 に戻し、dir は +1 (クールダウン後に再び登る)。
+    capAfterTimeout(state, textCount) {
+      const half = Math.floor(Number(textCount) / 2);
+      const size = Math.max(this.MIN, Math.min(this.sizeOf(state), Number.isFinite(half) ? half : this.MIN));
+      return { size, throughput: 0, dir: 1 };
+    },
   });
 
   // ---- 翻訳バッチ共通ヘルパー ----
@@ -526,6 +532,7 @@
 
   function shouldRetryTranslation(res, options) {
     if (!res || res.ok || res.ambiguous) return false;
+    if (res.timeout) return false; // 60 秒タイムアウトは同サイズで即再試行しても同じ結果になる (縮小して再キューする)
     const opts = options || {};
     if (res.error === "network" || res.error === "runtime") return true;
     if (res.error !== "http") return false;
@@ -620,7 +627,9 @@
   //   "fatal"   = 全体中断して理由を通知する (キー未設定・LLM の恒久 4xx・1 日上限・全件失敗)
   //   "partial" = 一時エラーだが部分訳文あり (MyMemory の一部 429 等)。成功分だけ適用する
   //   "requeue" = 出力切れ / 入力サイズ超過。未訳ノードを小さい batch で再キューする
-  //   "drop"    = 訳文を伴わない失敗。処理済み扱いで飛ばす。transient=true のときだけ未訳数を partial 通知に数える
+  //   "timeout" = 非ストリーム LLM の 60 秒タイムアウト。縮小 (res.nextBatchSize) して再キューする (同サイズの再試行はしない)
+  //   "drop"    = 訳文を伴わない失敗。処理済み扱いで飛ばす。transient=true のときだけ未訳数を partial 通知に数える。
+  //               retryLater=true は後で再試行する価値のある一時エラー
   // options.isNmt = NMT プロバイダ (MyMemory 等) か。options.quotaScope = 呼び出し側の 429 種別判定 ("day"/"minute"/null)。
   function classifyBatchResult(res, options) {
     const opts = options || {};
@@ -637,13 +646,27 @@
     if (res && res.error === "http" && res.status === 429 && opts.quotaScope === "day" && !opts.isNmt) return { kind: "fatal" };
     if (res && res.allFailed) return { kind: "fatal" }; // バッチ全件失敗 (MyMemory クォータ枯渇等)
     if (res && Array.isArray(res.translations)) return { kind: "partial" };
+    // 非ストリーム LLM の 60 秒タイムアウト: 同サイズの再キューは同じ結果になるので、呼び出し側が縮小 (capAfterTimeout) して再キューする。
+    if (res && res.timeout && !opts.isNmt) return { kind: "timeout" };
     if (res && (res.error === "incomplete" || isOversizeTranslation(res))) return { kind: "requeue" };
-    // 残りは drop。レート制限・混雑・通信・SW 再起動 (stale_session) 由来だけを transient として数える。
-    // 旧実装はここでも isOversize を OR していたが、直前の requeue 分岐で必ず捕捉されるため到達せず省いた (結果は同じ)。
+    // 残りは drop。訳文を伴わず、このバッチのノードは今回の実行では訳せなかったものとして扱う。
+    // transient=true は「未訳として数える」: レート制限・混雑・通信・SW 再起動 (stale_session)・
+    // 空応答 (empty)・JSON 解析失敗 (parse)・リクエスト構築失敗 (build)・SW 例外 (exception)・ok なのに translations が配列でない応答。
+    // aborted (ユーザー中断) と context (拡張コンテキスト無効化) は数えない。
+    // retryLater=true は「後で再試行する価値がある」一時エラー (LLM の network / runtime / 429 (1 日上限以外) / 5xx)。
+    // NMT・ambiguous (配信結果不明のストリーム失敗。二重送信を避ける)・stale_session は対象外。
     // >= 500 は旧実装どおり緩い比較のまま (Number() で整形しない)。
-    const transient = Boolean(res && (res.error === "network" || res.error === "runtime" || res.error === "stale_session" ||
-      (res.error === "http" && (res.status === 429 || res.status >= 500))));
-    return { kind: "drop", transient };
+    const err = res ? res.error : "empty"; // null 応答は content の "empty" 応答と同じ扱い
+    const http = err === "http";
+    const countedError = err === "network" || err === "runtime" || err === "stale_session" ||
+      err === "empty" || err === "parse" || err === "build" || err === "exception" ||
+      (http && (res.status === 429 || res.status >= 500));
+    const okWithoutArray = Boolean(res && res.ok);
+    const transient = countedError || okWithoutArray;
+    const retryLater = Boolean(res) && !opts.isNmt && !res.ambiguous &&
+      (err === "network" || err === "runtime" ||
+        (http && ((res.status === 429 && opts.quotaScope !== "day") || res.status >= 500)));
+    return { kind: "drop", transient, retryLater };
   }
 
   // runtime message の送信元を「content script」と「拡張ページ」へ分類する。
@@ -688,7 +711,6 @@
   }
   const MessagePolicy = Object.freeze({
     isExtensionPageSender,
-    isContentScriptSender,
     targetTabId: runtimeTargetTabId,
     canInvoke: canInvokeRuntimeAction,
   });

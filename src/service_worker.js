@@ -667,6 +667,21 @@ if (typeof importScripts === "function") {
     return options;
   }
 
+  // 非ストリームの 60 秒タイムアウト。error は互換のため "network" のまま timeout:true を足し、
+  // 次のサイズは失敗した実 batch の半分以下へ BatchTuner.capAfterTimeout で冪等に縮める (quick は学習を汚さない)。
+  function timeoutFailure(providerId, textCount, tune, e) {
+    const capped = BatchTuner.capAfterTimeout((tuningMem || {})[providerId], textCount);
+    if (tune) {
+      tuningMem = tuningMem || {};
+      tuningMem[providerId] = capped;
+      schedulePersist();
+    }
+    return {
+      ok: false, error: "network", timeout: true, message: String((e && e.message) || e),
+      nextBatchSize: BatchTuner.sizeOf(capped),
+    };
+  }
+
   async function translateBatch(settings, texts, contexts, signal, opts) {
     const providerId = settings.provider;
     const tune = !(opts && opts.tune === false); // quick translate (単発) は学習(BatchTuner)を汚さない
@@ -702,6 +717,7 @@ if (typeof importScripts === "function") {
       });
     } catch (e) {
       if (e && e.name === "AbortError") return { ok: false, error: "aborted" };
+      if (e && e.name === "TimeoutError") return timeoutFailure(providerId, texts.length, tune, e);
       return { ok: false, error: "network", message: String((e && e.message) || e) };
     }
     const durationMs = Date.now() - t0;
@@ -720,7 +736,9 @@ if (typeof importScripts === "function") {
     let json;
     try {
       json = await res.json();
-    } catch (_e) {
+    } catch (e) {
+      // 本文の読み取り中に 60 秒を超えた場合も、fetch 中のタイムアウトと同じ扱いにする。
+      if (e && e.name === "TimeoutError") return timeoutFailure(providerId, texts.length, tune, e);
       return { ok: false, error: "parse" };
     }
 
@@ -790,7 +808,7 @@ if (typeof importScripts === "function") {
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
     const extractor = StreamParse.createTranslationsExtractor();
-    let sseBuf = "";       // 行バッファ (SSE は \n\n 区切り。1 行ずつ処理)
+    const sse = StreamParse.createSseDataReader(); // 行バッファ (SSE は \n\n 区切り。1 行ずつ処理)
     let content = "";      // 蓄積した delta (最終の完全パース用 = 真実)
     let usageObj = null;
     let idx = 0;
@@ -798,14 +816,7 @@ if (typeof importScripts === "function") {
       for (;;) {
         const { value, done } = await reader.read();
         if (done) break;
-        sseBuf += decoder.decode(value, { stream: true });
-        let nl;
-        while ((nl = sseBuf.indexOf("\n")) >= 0) {
-          const line = sseBuf.slice(0, nl).trim();
-          sseBuf = sseBuf.slice(nl + 1);
-          if (!line.startsWith("data:")) continue;
-          const data = line.slice(5).trim();
-          if (!data || data === "[DONE]") continue;
+        for (const data of sse.feed(decoder.decode(value, { stream: true }))) {
           let obj;
           try { obj = JSON.parse(data); } catch (_e) { continue; }
           const delta = ProviderApi.streamDelta(providerId, obj);
@@ -1055,10 +1066,9 @@ if (typeof importScripts === "function") {
     return v;
   }
   function sortNewest(providerId, models) {
-    const arr = models.slice();
-    if (providerId === "gemini") arr.sort((a, b) => geminiVerKey(b.id) - geminiVerKey(a.id));
-    else arr.sort((a, b) => (b.created || 0) - (a.created || 0));
-    return arr;
+    return models.toSorted(providerId === "gemini"
+      ? (a, b) => geminiVerKey(b.id) - geminiVerKey(a.id)
+      : (a, b) => (b.created || 0) - (a.created || 0));
   }
   async function fetchModels(providerId, apiKey, migrate = true) {
     const req = ProviderApi.buildModelsRequest(providerId, apiKey);
@@ -1507,7 +1517,7 @@ if (typeof importScripts === "function") {
   //   erroredFrames: error を送ったフレーム (1 つでも残る間は error を終端として restore 以外を中継しない)
   //   renewedFrames: 新 run に入ってまだ done / error を出していないサブフレーム (無言終了に備えて watchdog を張り直す対象)
   function newFrameProgressState() {
-    return { active: new Set(), done: new Set(), partialFrames: new Set(), erroredFrames: new Set(), renewedFrames: new Set(), timer: null };
+    return { active: new Set(), done: new Set(), partialFrames: new Set(), watchdogPartialFrames: new Set(), erroredFrames: new Set(), renewedFrames: new Set(), timer: null };
   }
   // 未完フレームが残る間の done watchdog。iframe の離脱/ナビゲーション/無言終了で永久に loading へ張り付くのを
   // 防ぐが、生存中の遅い frame を「完全 done」と偽装しない。猶予後は pendingFrames 付き partial として通知する。
@@ -1521,7 +1531,8 @@ if (typeof importScripts === "function") {
         const pendingFrames = [...cur.active].filter((f) => !cur.done.has(f));
         // 猶予切れの partial は未完フレームに帰属させる。従来の tab 単位 partial と同じく、そのフレームが
         // 後から done しても partial は残し、そのフレームが新 run に入ったときだけ消える。
-        for (const f of pendingFrames) cur.partialFrames.add(f);
+        // watchdogPartialFrames は「watchdog が付けた partial」の記録。後の done(partialResolved) でも解除しない。
+        for (const f of pendingFrames) { cur.partialFrames.add(f); cur.watchdogPartialFrames.add(f); }
         relayProgress(tabId, Object.assign({}, doneMsg, { partial: true, pendingFrames }));
       }
     }, FRAME_DONE_GRACE_MS);
@@ -1549,6 +1560,7 @@ if (typeof importScripts === "function") {
     const newRun = msg.state === "progress" && (st.done.has(frameId) || st.erroredFrames.has(frameId));
     if (newRun) {
       st.partialFrames.delete(frameId);
+      st.watchdogPartialFrames.delete(frameId);
       if (frameId !== 0) st.renewedFrames.add(frameId); // done / error まで、同じ run の後続 progress でも watchdog を張り直す
       if (st.erroredFrames.delete(frameId) && st.erroredFrames.size === 0) {
         // 最後の error 元が新 run に入った = タブはもう error 状態ではない。popup が前ルートの理由を
@@ -1584,6 +1596,9 @@ if (typeof importScripts === "function") {
         st.renewedFrames.delete(frameId); // 新 run を完走した (以後の progress は次の新 run 判定に任せる)
         // どれかのフレームがレート制限等で一部未訳なら集約して done に乗せる (フレーム単位で記録し新 run で消せるようにする)
         if (msg.partial) st.partialFrames.add(frameId);
+        // 先に done(partial) を送ったフレームが後で未訳を解消した (再試行が成功した) 場合は partial を外す。
+        // watchdog が付けた partial は従来どおり残す。
+        else if (msg.partialResolved && !st.watchdogPartialFrames.has(frameId)) st.partialFrames.delete(frameId);
         clearFrameTimer(st);
         if (errored) break; // 終端 error 中は中継しない (記録だけ)
         if ([...st.active].every((f) => st.done.has(f))) {
@@ -1729,6 +1744,7 @@ if (typeof importScripts === "function") {
     const missIndices = [];
     const missKeys = [];
     const cacheDeliveries = [];
+    const cacheHitIndices = []; // L2/L3 cache 命中の元 batch 内の位置 (content が API 失敗時も命中分を確定訳として扱うため)
     for (let i = 0; i < texts.length; i++) {
       const key = TranslationBatch.cacheKey(scope, settings, ProviderApi.promptVersion, texts[i], contexts[i]);
       const cached = getCachedTranslation(key);
@@ -1739,6 +1755,7 @@ if (typeof importScripts === "function") {
         missKeys.push(key);
       } else {
         translations[i] = cached;
+        cacheHitIndices.push(i);
         // cache hit は API miss の成否を待たず適用する。index は元 batch の位置のまま送る。
         cacheDeliveries.push(sendTranslationPartial(tabId, frameId, batchId, i, cached));
       }
@@ -1750,6 +1767,7 @@ if (typeof importScripts === "function") {
       return {
         ok: true, translations, usage: { input: 0, output: 0 },
         cacheHits: texts.length,
+        cacheHitIndices,
       };
     }
     const res = await withProviderSlot(settings, signal, () =>
@@ -1764,12 +1782,68 @@ if (typeof importScripts === "function") {
         translations,
         ...(Array.isArray(res.failedIndices) ? { failedIndices: res.failedIndices.map(index => missIndices[index]) } : {}),
         cacheHits: texts.length - missTexts.length,
+        cacheHitIndices,
         attemptedTextCount: missTexts.length,
       });
     }
     return res && typeof res === "object"
-      ? Object.assign({}, res, { cacheHits: texts.length - missTexts.length, attemptedTextCount: missTexts.length })
+      ? Object.assign({}, res, { cacheHits: texts.length - missTexts.length, cacheHitIndices, attemptedTextCount: missTexts.length })
       : res;
+  }
+
+  // TRANSLATE_BATCH の本体。応答オブジェクトを返す (sendResponse は呼び出し側)。
+  // translateWithCache 以外の例外は握りつぶさず、onMessage 側の外側 catch へ伝播させる。
+  async function handleTranslateBatch(msg, sender, extensionBase) {
+    const tabId = sender.tab && sender.tab.id;
+    const frameId = sender.frameId || 0;
+    if (!msg.quick) await ensurePageSessions(); // SW 再起動後の後続バッチを stale_session で全滅させない
+    const session = (!msg.quick && msg.sessionId != null && tabId != null)
+      ? pageSessions.get(tabId)
+      : null;
+    let settings;
+    if (!msg.quick) {
+      if (!session || msg.sessionId == null || session.id !== msg.sessionId) {
+        return { ok: false, error: "stale_session" };
+      }
+      settings = resolvePageSessionSettings(msg.settings, session);
+    } else {
+      // quick (選択テキスト翻訳 / ホットキー) はページから直接来る = popup の pendingSave を待てないため、
+      // 進行中の APPLY_SETTINGS 保存を待ってから設定を読む。provider/target を変えた直後の 1 回目が
+      // 旧 provider・旧キー・旧言語で実行されるのを防ぐ (TRANSLATE_IMAGE と同じ理由)。
+      await settingsWriteChain;
+      settings = resolveSettings(msg.settings, await getSettingsCached()); // quick等は最新設定を使う
+      // 言い換えモードはページ翻訳 (popup/FAB/右クリック/自動) だけに適用する。選択範囲・クイック翻訳は
+      // 「訳す」操作なので、保存値が ON でも通常翻訳として送る (プロンプトとキャッシュキーも通常側になる)。
+      settings = { ...settings, rewriteMode: false };
+      // popup専用の言語を使う。選択範囲の翻訳は従来どおりページ翻訳と同じ言語を使う。
+      if (MessagePolicy.isExtensionPageSender(sender, extensionBase)) {
+        settings = { ...settings, sourceLang: settings.quickSourceLang, targetLang: settings.quickTargetLang };
+      }
+    }
+    // 復元/再翻訳で中断できるよう AbortController をタブ単位で登録する。ただし quick
+    // (popup クイック翻訳 / 選択テキスト翻訳) は短い単発で、ページの復元/再翻訳 (abortTab) に
+    // 巻き込んで中断させたくないため abort グループに登録しない (content 側は reqId ガードで stale 応答を捨てる)。
+    const controller = new AbortController();
+    const untrack = msg.quick ? () => {} : trackController(tabId, controller, "page");
+    try {
+      const texts = Array.isArray(msg.texts) ? msg.texts : [];
+      const provider = Providers.get(settings.provider);
+      const contexts = provider && provider.batch === false
+        ? TranslationBatch.normalizeContexts([], texts.length, TranslationBatch.CONTEXT_MAX_CHARS)
+        : TranslationBatch.normalizeContexts(msg.contexts, texts.length, TranslationBatch.CONTEXT_MAX_CHARS);
+      // 廃止モデルの 404 は translateWithHeal が同プロバイダの現行モデルへ自動フォールバック + 1 回再試行する
+      // (静的 RETIRED に依存せず未知の廃止も自己修復。キャッシュ先回りで 2 バッチ目以降の無駄な 404 も出さない)。
+      try {
+        return await translateWithCache(
+          settings, texts, contexts, controller.signal, msg.batchId, tabId, frameId, msg.quick,
+          translationCacheScope(sender, msg.quick)
+        );
+      } catch (e) {
+        return (e && e.error) ? e : {
+          ok: false, error: "exception", message: String((e && e.message) || e),
+        };
+      }
+    } finally { untrack(); }
   }
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -1803,62 +1877,9 @@ if (typeof importScripts === "function") {
             sendResponse({ ok: true });
             break;
           }
-          case Actions.TRANSLATE_BATCH: {
-            const tabId = sender.tab && sender.tab.id;
-            const frameId = sender.frameId || 0;
-            if (!msg.quick) await ensurePageSessions(); // SW 再起動後の後続バッチを stale_session で全滅させない
-            const session = (!msg.quick && msg.sessionId != null && tabId != null)
-              ? pageSessions.get(tabId)
-              : null;
-            let settings;
-            if (!msg.quick) {
-              if (!session || msg.sessionId == null || session.id !== msg.sessionId) {
-                sendResponse({ ok: false, error: "stale_session" });
-                break;
-              }
-              settings = resolvePageSessionSettings(msg.settings, session);
-            } else {
-              // quick (選択テキスト翻訳 / ホットキー) はページから直接来る = popup の pendingSave を待てないため、
-              // 進行中の APPLY_SETTINGS 保存を待ってから設定を読む。provider/target を変えた直後の 1 回目が
-              // 旧 provider・旧キー・旧言語で実行されるのを防ぐ (TRANSLATE_IMAGE と同じ理由)。
-              await settingsWriteChain;
-              settings = resolveSettings(msg.settings, await getSettingsCached()); // quick等は最新設定を使う
-              // 言い換えモードはページ翻訳 (popup/FAB/右クリック/自動) だけに適用する。選択範囲・クイック翻訳は
-              // 「訳す」操作なので、保存値が ON でも通常翻訳として送る (プロンプトとキャッシュキーも通常側になる)。
-              settings = { ...settings, rewriteMode: false };
-              // popup専用の言語を使う。選択範囲の翻訳は従来どおりページ翻訳と同じ言語を使う。
-              if (MessagePolicy.isExtensionPageSender(sender, extensionBase)) {
-                settings = { ...settings, sourceLang: settings.quickSourceLang, targetLang: settings.quickTargetLang };
-              }
-            }
-            // 復元/再翻訳で中断できるよう AbortController をタブ単位で登録する。ただし quick
-            // (popup クイック翻訳 / 選択テキスト翻訳) は短い単発で、ページの復元/再翻訳 (abortTab) に
-            // 巻き込んで中断させたくないため abort グループに登録しない (content 側は reqId ガードで stale 応答を捨てる)。
-            const controller = new AbortController();
-            const untrack = msg.quick ? () => {} : trackController(tabId, controller, "page");
-            try {
-              const texts = Array.isArray(msg.texts) ? msg.texts : [];
-              const provider = Providers.get(settings.provider);
-              const contexts = provider && provider.batch === false
-                ? TranslationBatch.normalizeContexts([], texts.length, TranslationBatch.CONTEXT_MAX_CHARS)
-                : TranslationBatch.normalizeContexts(msg.contexts, texts.length, TranslationBatch.CONTEXT_MAX_CHARS);
-              // 廃止モデルの 404 は translateWithHeal が同プロバイダの現行モデルへ自動フォールバック + 1 回再試行する
-              // (静的 RETIRED に依存せず未知の廃止も自己修復。キャッシュ先回りで 2 バッチ目以降の無駄な 404 も出さない)。
-              let res;
-              try {
-                res = await translateWithCache(
-                  settings, texts, contexts, controller.signal, msg.batchId, tabId, frameId, msg.quick,
-                  translationCacheScope(sender, msg.quick)
-                );
-              } catch (e) {
-                res = (e && e.error) ? e : {
-                  ok: false, error: "exception", message: String((e && e.message) || e),
-                };
-              }
-              sendResponse(res);
-            } finally { untrack(); }
+          case Actions.TRANSLATE_BATCH:
+            sendResponse(await handleTranslateBatch(msg, sender, extensionBase));
             break;
-          }
           case Actions.TRANSLATE_IMAGE: {
             if (imageDimensionsTooLarge(msg.imageWidth, msg.imageHeight)) {
               sendResponse({ ok: false, error: "image_too_large" });

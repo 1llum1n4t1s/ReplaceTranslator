@@ -95,3 +95,30 @@ test("1 文字ずつ feed しても全要素を復元する (文字列途中の�
   assert.deepEqual(out, ["あいうえお", "次", "猫犬鳥"]);
   assert.equal(ex.done(), true);
 });
+
+// ---- createSseDataReader ----
+const sseRun = (chunks) => {
+  const r = StreamParse.createSseDataReader();
+  const out = [];
+  for (const c of chunks) out.push(...r.feed(c));
+  return out;
+};
+
+test("SSE: data 行の payload だけを返し、空行・[DONE]・data 以外の行は捨てる", () => {
+  const out = sseRun(['event: x\ndata: {"a":1}\n\n: comment\ndata:{"b":2}\n\ndata: [DONE]\n\ndata:\n']);
+  assert.deepEqual(out, ['{"a":1}', '{"b":2}']);
+});
+
+test("SSE: チャンク境界で行が割れても同じ結果になる", () => {
+  const full = 'data: {"a":"あ"}\n\ndata: {"b":2}\n\ndata: [DONE]\n\n';
+  const whole = sseRun([full]);
+  for (let i = 0; i <= full.length; i++) assert.deepEqual(sseRun([full.slice(0, i), full.slice(i)]), whole);
+  assert.deepEqual(whole, ['{"a":"あ"}', '{"b":2}']);
+});
+
+test("SSE: CRLF は行の trim で吸収し、末尾の未完了行は返さず持ち越す", () => {
+  const r = StreamParse.createSseDataReader();
+  assert.deepEqual(r.feed('data: {"a":1}\r\n\r\ndata: {"b"'), ['{"a":1}']);
+  assert.deepEqual(r.feed(':2}\r\n'), ['{"b":2}']);
+  assert.deepEqual(r.feed("data: tail"), []); // 改行が無い行は flush しない
+});

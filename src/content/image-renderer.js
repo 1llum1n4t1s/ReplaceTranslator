@@ -387,7 +387,7 @@
 
   function median(arr) {
     if (!arr.length) return 0;
-    const s = arr.slice().sort((a, b) => a - b);
+    const s = arr.toSorted((a, b) => a - b);
     const m = s.length >> 1;
     return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
   }
@@ -459,6 +459,22 @@
     return { l: Math.max(0, l - 4), r: Math.max(0, r - 4) }; // gap 4px のマージンを残す
   }
 
+  // グループ (連結した隣接行) の行送り pitch(px)。複数行は cy 間隔の median (高さ比外の見出しと外れ値は除外)、
+  // 単独行は box.h から外挿する。canvas には依存しない。
+  function groupPitch(group) {
+    if (group.length < 2) return group[0].pb.h * PITCH_FROM_H; // 単独行は box.h から外挿 (白背景メールの最頻ケース)
+    const diffs = [];
+    for (let i = 1; i < group.length; i++) {
+      const a = group[i - 1].pb, b = group[i].pb;
+      const hRatio = b.h / a.h;
+      if (hRatio > 0.5 && hRatio < 2.0) diffs.push(b.cyPx - a.cyPx); // 見出し (高さ比外) は pitch ソースから除外 (E2)
+    }
+    const base = diffs.length ? diffs : group.slice(1).map((g, i) => g.pb.cyPx - group[i].pb.cyPx);
+    const m0 = median(base);
+    const inliers = base.filter((d) => d >= m0 * 0.6 && d <= m0 * 1.8); // 外れ値除去して再 median
+    return median(inliers.length ? inliers : base) || m0;
+  }
+
   // 段落 (shouldLinkRowsPitch で連結する隣接行) ごとに pitch を測り、font = pitch*PITCH_TO_FONT で per-block 確定。
   // box.h は det 締めで信用できないため pitch (cy 間隔) を主信号にする。各 index に確定 font(px) を返す
   // (0 = 縦書き/textured で無効化 → 呼び出し側の個別 fit に委譲)。
@@ -482,21 +498,7 @@
     if (cur.length) groups.push(cur);
     for (const group of groups) {
       // --- pitch (行送り) を決める ---
-      let pitch;
-      if (group.length >= 2) {
-        const diffs = [];
-        for (let i = 1; i < group.length; i++) {
-          const a = group[i - 1].pb, b = group[i].pb;
-          const hRatio = b.h / a.h;
-          if (hRatio > 0.5 && hRatio < 2.0) diffs.push(b.cyPx - a.cyPx); // 見出し (高さ比外) は pitch ソースから除外 (E2)
-        }
-        const base = diffs.length ? diffs : group.slice(1).map((g, i) => g.pb.cyPx - group[i].pb.cyPx);
-        const m0 = median(base);
-        const inliers = base.filter((d) => d >= m0 * 0.6 && d <= m0 * 1.8); // 外れ値除去して再 median
-        pitch = median(inliers.length ? inliers : base) || m0;
-      } else {
-        pitch = group[0].pb.h * PITCH_FROM_H; // 単独行は box.h から外挿 (白背景メールの最頻ケース)
-      }
+      const pitch = groupPitch(group);
       if (!(pitch > 0)) continue; // 異常値はグループ全体を個別 fit へ委譲 (fonts は 0 のまま)
       // 単独行は box.h から直接 font を復元 (tight な det/visible-glyph box は font の ~0.75 倍に痩せるため
       // H_TO_FONT で戻す)。複数行は cy 間隔 (pitch=行送り) が原文サイズの直接信号なので pitch*PITCH_TO_FONT を保つ。

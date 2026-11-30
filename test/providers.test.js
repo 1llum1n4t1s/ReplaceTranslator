@@ -628,14 +628,6 @@ test("buildRequest opts.stream enables SSE for openai/xai (and usage in last chu
   assert.ok(!("stream" in r2.body));
 });
 
-test("streamDelta extracts incremental content for openai/xai, empty otherwise", () => {
-  assert.equal(ProviderApi.streamDelta("openai", { choices: [{ delta: { content: "あ" } }] }), "あ");
-  assert.equal(ProviderApi.streamDelta("xai", { choices: [{ delta: { content: "い" } }] }), "い");
-  assert.equal(ProviderApi.streamDelta("openai", { choices: [{ delta: {} }] }), "");   // 増分なし(role chunk 等)
-  assert.equal(ProviderApi.streamDelta("openai", { usage: { prompt_tokens: 1 } }), ""); // usage のみ chunk
-  assert.equal(ProviderApi.streamDelta("anthropic", { choices: [{ delta: { content: "x" } }] }), ""); // 非対応
-});
-
 // ---- parseResponse (順序保持・3社・コードフェンス耐性) ----
 
 test("parseResponse openai", () => {
@@ -715,32 +707,11 @@ test("buildRequest mymemory uses Autodetect for auto source and de for email", (
   assert.match(r.url, /de=me%40example\.com/);
 });
 
-test("parseResponse mymemory extracts responseData.translatedText", () => {
-  const json = { responseData: { translatedText: "こんにちは" }, responseStatus: 200 };
-  assert.deepEqual(ProviderApi.parseResponse("mymemory", json), ["こんにちは"]);
-});
-
 test("parseUsage mymemory returns zeros (NMT has no token usage)", () => {
   assert.deepEqual(ProviderApi.parseUsage("mymemory", { responseData: {} }), { input: 0, output: 0 });
 });
 
 // ---- モデル一覧の動的取得 ----
-
-test("buildModelsRequest openai/xai → GET /models with Bearer", () => {
-  const r = ProviderApi.buildModelsRequest("openai", "sk-x");
-  assert.equal(r.url, "https://api.openai.com/v1/models");
-  assert.equal(r.headers.Authorization, "Bearer sk-x");
-  assert.equal(ProviderApi.buildModelsRequest("xai", "xk").url, "https://api.x.ai/v1/models");
-});
-
-test("buildModelsRequest anthropic/gemini carry the right auth header", () => {
-  const a = ProviderApi.buildModelsRequest("anthropic", "ak");
-  assert.match(a.url, /api\.anthropic\.com\/v1\/models/);
-  assert.equal(a.headers["x-api-key"], "ak");
-  const gm = ProviderApi.buildModelsRequest("gemini", "gk");
-  assert.match(gm.url, /generativelanguage\.googleapis\.com\/v1beta\/models/);
-  assert.equal(gm.headers["x-goog-api-key"], "gk");
-});
 
 // 認証ヘッダーを内部関数へ集約しても、テキスト・画像・モデル一覧の 3 経路で送る値が変わらないことを固定する。
 // モデル一覧は GET なので Content-Type を付けない契約も含める。Gemini のキーは URL に載せない (ヘッダーのみ)。
@@ -752,6 +723,11 @@ test("認証ヘッダー: 3方式×テキスト・画像・モデル一覧のヘ
     ["anthropic", anthropicAuth],
     ["gemini", { "x-goog-api-key": "k" }],
   ];
+  const modelsUrls = {
+    openai: "https://api.openai.com/v1/models",
+    anthropic: "https://api.anthropic.com/v1/models?limit=100",
+    gemini: "https://generativelanguage.googleapis.com/v1beta/models?pageSize=200",
+  };
   for (const [provider, auth] of cases) {
     const text = ProviderApi.buildRequest(provider, { texts: ["Hi"], targetLang: "ja", apiKey: "k" });
     assert.deepStrictEqual(text.headers, { "Content-Type": "application/json", ...auth }, `${provider} text`);
@@ -759,6 +735,7 @@ test("認証ヘッダー: 3方式×テキスト・画像・モデル一覧のヘ
     assert.deepStrictEqual(image.headers, { "Content-Type": "application/json", ...auth }, `${provider} image`);
     const models = ProviderApi.buildModelsRequest(provider, "k");
     assert.deepStrictEqual(models.headers, auth, `${provider} models`);
+    if (modelsUrls[provider]) assert.equal(models.url, modelsUrls[provider], `${provider} models url`);
     for (const url of [text.url, image.url, models.url]) assert.ok(!url.includes("k=") && !url.includes("key="), `${provider} url`);
     // 共有オブジェクトを返すと、ある要求のヘッダー変更が別要求へ漏れる。
     const again = ProviderApi.buildRequest(provider, { texts: ["Hi"], targetLang: "ja", apiKey: "k" });

@@ -91,6 +91,29 @@
     return { feed, done };
   }
 
-  const StreamParse = Object.freeze({ createTranslationsExtractor });
+  /**
+   * SSE の行バッファ。feed(text) へ届いた断片を "\n" 区切りで処理し、"data:" 行の payload を返す。
+   * 空 payload と "[DONE]" は捨て、末尾の未完了行は次の feed へ持ち越す (終了時の flush はしない)。
+   */
+  function createSseDataReader() {
+    let buf = "";
+    function feed(text) {
+      buf += text;
+      const out = [];
+      let nl;
+      while ((nl = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, nl).trim();
+        buf = buf.slice(nl + 1);
+        if (!line.startsWith("data:")) continue;
+        const data = line.slice(5).trim();
+        if (!data || data === "[DONE]") continue;
+        out.push(data);
+      }
+      return out;
+    }
+    return { feed };
+  }
+
+  const StreamParse = Object.freeze({ createTranslationsExtractor, createSseDataReader });
   globalThis.StreamParse = StreamParse;
 })();

@@ -5,8 +5,9 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { SettingsSchema, StorageKeys, SettingsSync: S } = require("./_load-actions.js");
+const { settingsSyncImplementation } = require("./_source.js");
 const source = fs.readFileSync(path.join(__dirname, "../src/service_worker.js"), "utf8");
-const implementation = source.slice(source.indexOf("  async function saveSettings("), source.indexOf("  // 既存インストール移行 / SW 再起動時に CONTENT_FLAGS"));
+const implementation = settingsSyncImplementation(source);
 
 const harness = ({ initial = {}, remote = {}, local, device = "device-a", time = 100 } = {}) => {
   const disk = local || { [StorageKeys.SETTINGS]: SettingsSchema.normalize(initial) };

@@ -371,8 +371,11 @@
     if (wrap && wrap.__rtChk) { clearInterval(wrap.__rtChk); wrap.__rtChk = 0; }
   }
 
-  function debugEnabled() { try { return Boolean(localStorage.getItem("__rt_debug")); } catch (_e) { return false; } }
-  function dbg(...a) { try { if (debugEnabled()) console.debug("[rt-img]", ...a); } catch (_e) { /* ログ出力失敗時は無音 */ } }
+  // 診断フラグ (translator.js と同じ判定): "1" のときだけ有効。起動時に 1 回だけ読み、別タブの変更は storage イベントで追従する。
+  let rtDebug = false;
+  try { rtDebug = localStorage.getItem("__rt_debug") === "1"; } catch (_e) { /* noop */ }
+  try { window.addEventListener("storage", (e) => { if (e && e.key === "__rt_debug") rtDebug = e.newValue === "1"; }); } catch (_e) { /* noop */ }
+  function dbg(...a) { if (!rtDebug) return; try { console.debug("[rt-img]", ...a); } catch (_e) { /* ログ出力失敗時は無音 */ } }
 
   // 画像翻訳の失敗理由をユーザー向け文言に展開する (無言の「×」で原因不明にしないため。ページ翻訳の errorText 相当)。
   // SW(translateImage/fetchImageBytes) が返す error 種別を「×」ボタンの title(ホバーで表示) に載せる。
@@ -449,7 +452,7 @@
         // orig が既に崩れていれば vision の読み取り段、orig 正常で trans 崩れなら翻訳段、と一目で確定できる。
         if (res && res.ok && Array.isArray(res.blocks)) {
           dbg("img-result", "n=" + res.blocks.length);
-          if (debugEnabled()) res.blocks.forEach((b, i) => dbg("  block#" + i, "kind=" + ((b && b.kind) || "-"),
+          if (rtDebug) res.blocks.forEach((b, i) => dbg("  block#" + i, "kind=" + ((b && b.kind) || "-"),
             "orig=" + JSON.stringify((b && b.original) || ""), "trans=" + JSON.stringify((b && b.translation) || "")));
         } else {
           dbg("img-result", "ok=" + !!(res && res.ok), "error=" + (res && res.error));

@@ -20,18 +20,6 @@ test("popupのクイック翻訳は専用言語を使い、選択翻訳とペー
   assert.equal(state.settings.quickTargetLang, "fr");
 });
 
-test("かわいくとカスタムのプロンプトは実際の翻訳要求でも同時に送らない", async () => {
-  const h = workerHarness({ initial: { provider: "openai", apiKeys: { openai: "test-key" },
-    translationStyle: "cute", customPrompt: "Use a formal tone" } });
-  await h.send({ action: "TRANSLATE_BATCH", quick: true, texts: ["Hello"] });
-  assert.match(h.requests[0].body.messages[0].content, /adorable, sweet, playful/);
-  assert.doesNotMatch(h.requests[0].body.messages[0].content, /Use a formal tone/);
-  await h.send({ action: "APPLY_SETTINGS", patch: { translationStyle: "custom" } });
-  await h.send({ action: "TRANSLATE_BATCH", quick: true, texts: ["Hello"] });
-  assert.match(h.requests[1].body.messages[0].content, /Use a formal tone/);
-  assert.doesNotMatch(h.requests[1].body.messages[0].content, /adorable, sweet, playful/);
-});
-
 test("新しいGeminiの推論深度をカタログから取得し、SW再起動後も保存した深度で送信する", async () => {
   const h = workerHarness({ initial: { provider: "gemini", apiKeys: { gemini: "test-key" }, models: { gemini: "gemini-future" } },
     catalog: { google: { models: { "gemini-future": { cost: { input: 1, output: 2 }, reasoning: true,

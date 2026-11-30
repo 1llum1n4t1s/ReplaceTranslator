@@ -51,6 +51,10 @@
   let scopeRetryTimer = null;            // pendingScopeRetries を処理するタイマー
   const translatedNodes = new Set();    // 翻訳/処理済みノード (再翻訳防止 + 復元走査用)
   let budgetSkippedNodes = new WeakSet(); // 原文を保持しない上限超過ノードの重複処理を防ぐ
+  let budgetCharged = new WeakMap();    // Node → 入力予算に数えた原文 (requeue・再送待ちからの再投入で数え直さないため)
+  let retryWaiting = new Map();         // Node → 一時エラーで時間を置いて再送待ちの item (未訳だが恒久未訳ではない)
+  let retryTimer = null;                // retryWaiting の最も早い期限に張る 1 本のタイマー
+  let retryTimerDue = 0;                // retryTimer の期限 (これより早い期限のノードが入ったら張り直す)
   // 原文テキスト → 訳文のセッション内メモ。SPA 再レンダで Text ノード実体が差し替わると WeakMap キーから
   // 外れて同一原文を再翻訳してしまう (= autoTranslate で「翻訳済みを何度も再翻訳」)。同じ原文を既に訳して
   // いれば API を呼ばずキャッシュ適用する。provider/targetLang が変わると訳が変わるので revert で clear する。
@@ -89,10 +93,16 @@
   let flushing = false;                 // flush 走行中フラグ (同時多発を直列化して 429 を抑える)
   let firstFlush = true;                // 初回 flush は即時(最初の訳を早く出す)、以降デバウンス
   let announced = false;                // 初回 done 通知済みか (以降のスクロール翻訳では戻さない)
+  let announcedPartial = false;         // 直近の done に付けた partial の有無 (done 後の未訳の発生・解消を遷移時だけ再通知する)
   let fatal = null;                     // 致命的エラー (no_api_key) で全体中断
   let droppedTransient = 0;             // 一時エラー(429/503/通信)でリトライ枯渇し未訳のまま諦めたノード数 (run 単位)。done 時に partial 通知に使う
   let currentBatchSize = 0;
   let warmupLeft = 0;                   // 残り warm-up バッチ数 (>0 の間は小サイズで投げ TTF を縮める)
+  // 非ストリーム LLM のタイムアウト用サーキットブレーカー (run 単位。startTranslate / stopObservers で初期化)。
+  let consecutiveTimeouts = 0;          // 連続したタイムアウト応答の数 (タイムアウト以外でプロバイダが応答したら 0)
+  let stallUntil = 0;                   // プロバイダ停止とみなす間、この時刻まで新規送信を止める (flushTimer の遅延にしか使わない)
+  let stallProbe = false;               // 停止明けの試し送信待ち (成功で解除、タイムアウトなら打ち切り)
+  let answerSeq = 0;                    // プロバイダが応答して計数を戻すたびに増やす世代 (送信時の batch.answerSeq と比べ、送信後に応答があったら疑わしい扱いを外す)
   let batchSeq = 0;                     // TRANSLATE_BATCH 連番 (streaming の partial を batchId で紐付ける)
   const pendingBatches = new Map();     // batchId → exact text group[]。TRANSLATE_PARTIAL の逐次 fan-out に使う
   const queue = [];                     // 翻訳待ち {node, text}
@@ -100,6 +110,10 @@
   let pageTextCount = 0;
   let pageCharCount = 0;
   const INCOMPLETE_REQUEUE_MAX = 2;     // incomplete/oversize を小バッチへ分割して再キューする上限 (無限ループ防止)
+  const TIMEOUT_REQUEUE_MAX = 1;        // 非ストリーム LLM のタイムアウトを半分のサイズで送り直す上限 (超えたら再送待ちへ)
+  const STALL_MS = 30000;               // 連続タイムアウトでプロバイダ停止とみなし、新規送信を止める時間
+  // 一時エラー (429 分/不明・5xx・通信) で諦めたノードを時間を置いて再送する間隔。回数上限 = 配列長。固定値 (Retry-After は使わない)。
+  const TRANSIENT_RETRY_DELAYS_MS = [30000, 90000];
   const ORIGINAL_REAPPLY_COOLDOWN_MS = 1000; // ページが直後に原文へ戻したノードではページ側を優先し、MO の相互書き換えを止める
   const SCOPE_WRITE_MAX_TEXTS = 128;    // 1 コンポーネントで保持する競合検知用原文数 (巨大 Web Component での増加を上限化)
   // 競合検知でページ側を優先したノードを、クールダウン後に訳文へ戻し直す回数の上限 (scope+原文単位)。
@@ -216,7 +230,7 @@
   }
 
   function accept(node) {
-    if (translatedNodes.has(node) || budgetSkippedNodes.has(node)) return false;
+    if (translatedNodes.has(node) || budgetSkippedNodes.has(node) || retryWaiting.has(node)) return false;
     const p = node.parentNode;
     if (!p || p.nodeType !== 1) return false;
     if (SKIP_PARENT_TAGS.has(p.nodeName)) return false;
@@ -447,7 +461,7 @@
   // 旧 PAGE_MAX_TEXTS(5000) での打ち切りは超過分が io.observe に載らず「完了なのに下半分が原文」の無言欠落
   // になるため撤去したが、無制限だと仮想化なしの超巨大 DOM で DFS + ingest(ブロック毎の rect 読み=reflow) が
   // メインスレッドを分単位で塞ぎ、REINGEST/属性再走査の繰り返しでページが応答停止に見える。上限到達は
-  // droppedTransient に数えて done(partial) で正直に報告する (通常予算は従来どおり enqueue 側の PAGE_MAX_*)。
+  // droppedTransient に数えて done(partial) で正直に報告する (通常の件数・文字数予算 PAGE_MAX_TEXTS/CHARS は API へ送る一意要素単位で flush の chargePageBudget が数える)。
   const COLLECT_MAX_TEXTS = 50000;
   const COLLECT_MAX_VISITS = 300000;
   function* collectNodes(root) {
@@ -552,6 +566,9 @@
         continue;
       }
       // ここから先で文脈が要るのは enqueue する 2 分岐だけ (メモ照会で計算済みならそれを再利用する)。
+      // キュー中・送信中のノードは enqueue 冒頭ガードで必ず捨てられる (accept が translatedNodes / budgetSkippedNodes を除外済み)。
+      // rect・文脈の計算を省き、scheduleFlush の呼び出しだけ従来どおり残す。
+      if (flushedBlocks.has(block) && queuedNodes.has(node)) { immediate = true; dc.flushedHit++; continue; }
       if (flushedBlocks.has(block)) { enqueue(node, metaOf(block).y, context !== null ? context : contextOf()); immediate = true; dc.flushedHit++; continue; }
       if (observedBlocks.has(block)) {
         // 監視中ブロックは原則 IO 発火待ちで rect を読まない(性能)。例外1: 初回 0×0 で observe した block は
@@ -599,17 +616,16 @@
   // collectNodes() が accept() 済みノードだけを返すため、ここでは再検証しない (二重 accept=closest 走査の回避)。
   // 全呼び出し元 (ingest / onIntersect) が collectNodes 経由なのが前提。
   function enqueue(node, y, context) {
-    if (!node || queuedNodes.has(node) || translatedNodes.has(node) || budgetSkippedNodes.has(node)) return;
+    if (!node || queuedNodes.has(node) || translatedNodes.has(node) || budgetSkippedNodes.has(node) || retryWaiting.has(node)) return;
     const text = String(node.nodeValue || "");
-    if (text.length > PAGE_MAX_SINGLE_CHARS || pageTextCount >= PAGE_MAX_TEXTS || pageCharCount + text.length > PAGE_MAX_CHARS) {
-      // 上限超過分は原文のまま残し、done(partial)で正直に通知する。
+    if (text.length > PAGE_MAX_SINGLE_CHARS) {
+      // 1 件の長さ上限を超える分は原文のまま残し、done(partial)で正直に通知する。件数・文字数の予算は
+      // API へ送る一意要素だけを数えるため、flush の chargePageBudget で判定する (メモ命中・重複は数えない)。
       budgetSkippedNodes.add(node);
       droppedTransient++;
       return;
     }
     queuedNodes.add(node);
-    pageTextCount++;
-    pageCharCount += text.length;
     const block = blockAncestor(node);
     const resolvedContext = isNmtProvider()
       ? ""
@@ -687,6 +703,8 @@
       // flush が background の nextBatchSize を採用し、未訳分をより小さい batch へ分割して再キューする。
       const transient = TranslationBatch.shouldRetry(res, { isNmt, quotaScope: quotaScope(res) });
       if (transient && attempt < MAX_RETRY) {
+        // HTTP ステータス付きの失敗 (429・5xx) もプロバイダの応答。送り直しがタイムアウトしても停止・打ち切りに数えない。
+        if (res && res.error === "http" && myRun === runId) noteProviderAnswered();
         // 429 時のバッチ縮小は background(BatchTuner) を単一ソースにし、res.nextBatchSize で反映する
         // (クライアント側の自前半減は廃止 = 二重管理の解消)。ジッタで 10 並列ワーカーの同時リトライを分散。
         await sleep(700 * (attempt + 1) + Math.floor(Math.random() * 300));
@@ -785,6 +803,194 @@
     items.sort((a, b) => a._y - b._y);
   }
 
+  // LLM 出力が途中で切れた/入力上限を超えたバッチの、まだ原文のままのノードを queue へ戻す。
+  // attemptedCount が 1 (これ以上分割できない) か再キュー上限超過のノードは諦め、未訳として数える。
+  function requeueIncompleteBatch(batch, res) {
+    const attemptedCount = TranslationBatch.attemptedTextCount(res, batch.length);
+    if (attemptedCount > 1) {
+      currentBatchSize = Math.max(1, Math.min(currentBatchSize, Math.floor(attemptedCount / 2)));
+      warmupLeft = 0; // warm-up の固定サイズでは縮めた分割が効かないので終える
+    }
+    for (const group of batch) {
+      for (const b of batchMembers(group)) {
+        if (!b.node.isConnected || b.node.nodeValue !== b.text || translatedNodes.has(b.node)) continue;
+        // 再キュー上限を超えて諦めたノードは未訳のまま残る。transient drop と同様に数え、
+        // done を partial で正直に通知する (「完了なのに一部未訳」の無言化を防ぐ)。
+        if (attemptedCount === 1 || (b.incompleteRetry || 0) >= INCOMPLETE_REQUEUE_MAX) {
+          translatedNodes.add(b.node); droppedTransient++; continue;
+        }
+        b.incompleteRetry = (b.incompleteRetry || 0) + 1;
+        queuedNodes.add(b.node);
+        queue.push(b);
+      }
+    }
+  }
+
+  // 非ストリーム LLM のタイムアウト (サーキットブレーカー)。戻り値は呼び出し側 (worker) が未送信分をどうするかの指示:
+  //  - "giveup": 疑わしい (直前もタイムアウトだった / 停止明けの試し送信) バッチが続けて止まった。worker が当該バッチ・
+  //    未送信・queue を giveUpPending で恒久未訳にする。停止は解除するが連続回数は戻さない (以後の送信も疑わしいまま)。
+  //  - "stall": 連続 2 回目以降。30 秒は新規送信を止め (stallUntil)、当該バッチは queue へ戻す。worker が未送信も戻す。
+  //  - false: 連続 1 回目。初回で件数が BatchTuner.MIN より多いバッチだけ半分で 1 回 (TIMEOUT_REQUEUE_MAX) 送り直し、
+  //    それ以外 (再送待ちから戻したノードを含む・半分で送り直し済み・MIN 以下) は再送待ちへ回す。
+  // 共有の currentBatchSize は MIN 未満へ下げない (止まったプロバイダで後続バッチが 1 件まで縮むのを防ぐ)。
+  function requeueTimedOutBatch(batch, res) {
+    const min = (globalThis.BatchTuner && BatchTuner.MIN) || 1;
+    const attemptedCount = TranslationBatch.attemptedTextCount(res, batch.length);
+    consecutiveTimeouts++;
+    warmupLeft = 0; // warm-up の固定サイズ (12) のままではタイムアウトした大きさを繰り返す
+    currentBatchSize = Math.max(min, Math.min(currentBatchSize, Math.floor(attemptedCount / 2)));
+    // 送信後に別のバッチで応答があれば (answerSeq が進み、上で数えた consecutiveTimeouts は 0 から数え直し) 連続 1 回目として扱う。
+    if (batch.suspect && batch.answerSeq === answerSeq) { stallUntil = 0; stallProbe = false; return "giveup"; }
+    if (consecutiveTimeouts >= 2) {
+      stallUntil = Date.now() + STALL_MS;
+      stallProbe = true;
+      returnUnsent(batch);
+      return "stall";
+    }
+    const members = batch.flatMap(batchMembers).filter((b) => b.node.isConnected && b.node.nodeValue === b.text && !translatedNodes.has(b.node));
+    const retryable = attemptedCount > min && members.every((b) => (b.timeoutRetry || 0) < TIMEOUT_REQUEUE_MAX && !b.transientRetry);
+    for (const b of members) {
+      if (!retryable) { holdForRetry(b); continue; }
+      b.timeoutRetry = (b.timeoutRetry || 0) + 1;
+      queuedNodes.add(b.node);
+      queue.push(b);
+    }
+    return false;
+  }
+
+  // 送らなかった (または停止で送り直す) グループを queue へ戻す。待機回数・timeoutRetry は変えず、queuedNodes は維持する。
+  // 陳腐化したノードは次の flushQueued の濾過が捨てる / 新しい文言で積み直す。
+  function returnUnsent(groups) {
+    for (const it of groups.flatMap(batchMembers)) {
+      queuedNodes.add(it.node);
+      queue.push(it);
+    }
+  }
+
+  // 打ち切り: グループと queue の全ノードを恒久未訳 (translatedNodes + droppedTransient) にする。
+  // 文言が変わったノードは新しい文言で積み直す。応答解放 (releaseBatchItem) が既に積んだ同じ node の新しいエントリも
+  // 恒久にせず、ここで 1 本に積み直す。
+  function giveUpPending(groups) {
+    const items = groups.flatMap(batchMembers).concat(queue.splice(0, queue.length));
+    const renewed = new Map();
+    for (const it of items) if (isRewritten(it)) renewed.set(it.node, it._y);
+    for (const it of items) {
+      if (renewed.has(it.node)) continue;
+      queuedNodes.delete(it.node);
+      if (!it.node.isConnected || translatedNodes.has(it.node)) continue;
+      translatedNodes.add(it.node);
+      droppedTransient++;
+    }
+    for (const [node, y] of renewed) { queuedNodes.delete(node); enqueue(node, y); }
+  }
+
+  // 切断されておらず訳済みでもないのに、キューに積んだ時から文言が変わったノード。
+  function isRewritten(it) {
+    return it.node.isConnected && it.node.nodeValue !== it.text && !translatedNodes.has(it.node);
+  }
+
+  // 訳文を伴わない失敗で諦めたバッチを処理する。retryLater なら時間を置いて再送する待機へ (translatedNodes にも
+  // 未訳数にも入れない)。それ以外は処理済み扱いにし、transient のときだけ未訳数へ加算する。
+  function dropBatch(batch, transient, retryLater) {
+    for (const group of batch) {
+      for (const b of batchMembers(group)) {
+        if (retryLater) { holdForRetry(b); continue; }
+        translatedNodes.add(b.node);
+        if (transient) droppedTransient++;
+      }
+    }
+  }
+
+  // 一時エラーで諦めた item を再送待ちに入れる。回数上限 (TRANSIENT_RETRY_DELAYS_MS の長さ) を超えたら恒久未訳。
+  function holdForRetry(item) {
+    // 切断済み・文言が変わった・訳済みのノードは待機に入れない (文言が変わったものは通常経路が取り込む)。
+    if (!item.node.isConnected || item.node.nodeValue !== item.text || translatedNodes.has(item.node)) return;
+    const n = item.transientRetry || 0;
+    if (n >= TRANSIENT_RETRY_DELAYS_MS.length) {
+      translatedNodes.add(item.node);
+      droppedTransient++;
+      return;
+    }
+    item.retryDue = Date.now() + TRANSIENT_RETRY_DELAYS_MS[n];
+    retryWaiting.set(item.node, item);
+    armRetryTimer();
+  }
+
+  function armRetryTimer() {
+    if (retryWaiting.size === 0) return;
+    let due = Infinity;
+    for (const it of retryWaiting.values()) if (it.retryDue < due) due = it.retryDue;
+    if (retryTimer) {
+      if (due >= retryTimerDue) return; // 既存のタイマーのほうが早い
+      window.clearTimeout(retryTimer);   // 期限の早いノードが入った → 張り直す
+    }
+    retryTimerDue = due;
+    const run = runId;
+    retryTimer = window.setTimeout(() => fireRetryWaiting(run), Math.max(0, due - Date.now()));
+  }
+
+  // 待機を全て捨てタイマーを止める (stopObservers・fatal・startTranslate の状態リセットで共用)。
+  function clearRetryWaiting() {
+    if (retryTimer) window.clearTimeout(retryTimer);
+    retryTimer = null;
+    retryWaiting = new Map();
+  }
+
+  // 期限のノードを再投入する。切断済み・文言が変わった・既に訳済みのノードは捨てる (通常経路が拾う)。
+  function fireRetryWaiting(run) {
+    retryTimer = null;
+    if (run !== runId) return; // 旧 run のタイマーは新 run の待機に触れない
+    if (!translating || fatal || !contextAlive()) { retryWaiting = new Map(); return; }
+    const now = Date.now();
+    let requeued = 0;
+    for (const [node, it] of retryWaiting) {
+      if (it.retryDue > now) continue;
+      retryWaiting.delete(node);
+      if (!node.isConnected || node.nodeValue !== it.text || translatedNodes.has(node)) continue;
+      it.transientRetry = (it.transientRetry || 0) + 1;
+      queuedNodes.add(node);
+      queue.push(it);
+      requeued++;
+    }
+    armRetryTimer();
+    if (requeued > 0) scheduleFlush();
+    else maybeAnnounceDone(run);
+  }
+
+  // flush の予算判定 (上から下の順)。API へ送る一意要素 (グループ) 単位で数え、同じ原文を既に数えたノード
+  // (requeue・再送待ちからの再投入) は数え直さない。上限超過のグループは全メンバーを原文のまま残して未訳に数える。
+  function chargePageBudget(groups) {
+    const kept = [];
+    for (const group of groups) {
+      const members = batchMembers(group);
+      if (members.some((m) => budgetCharged.get(m.node) !== m.text)) {
+        if (pageTextCount >= PAGE_MAX_TEXTS || pageCharCount + group.text.length > PAGE_MAX_CHARS) {
+          for (const m of members) { budgetSkippedNodes.add(m.node); queuedNodes.delete(m.node); droppedTransient++; }
+          continue;
+        }
+        pageTextCount++;
+        pageCharCount += group.text.length;
+        for (const m of members) budgetCharged.set(m.node, m.text);
+        group.charged = true;
+      }
+      kept.push(group);
+    }
+    return kept;
+  }
+
+  // SW のキャッシュ (L2/L3) に当たったグループは API を使っていないので、今回数えていた分だけ予算を戻す。
+  function refundCacheHits(batch, res) {
+    if (!res || !Array.isArray(res.cacheHitIndices)) return;
+    for (const index of new Set(res.cacheHitIndices)) {
+      const group = Number.isInteger(index) ? batch[index] : null;
+      if (!group || !group.charged) continue;
+      group.charged = false;
+      pageTextCount--;
+      pageCharCount -= group.text.length;
+      for (const m of batchMembers(group)) budgetCharged.delete(m.node);
+    }
+  }
+
   // ---- バッチ翻訳 (キューを上→下順にワーカープールで捌く。同時 flush は1本に直列化) ----
   async function flush() {
     flushTimer = null;
@@ -792,13 +998,100 @@
     // 429 が激減 → BatchTuner が小さい値に張り付かず育つ (体感速度の核心)。
     if (flushing || !translating || fatal) return;
     if (!contextAlive()) { shutdown(); return; }
+    if (stallUntil > Date.now()) { scheduleFlush(); return; } // プロバイダ停止中は期限まで送らない (queue はそのまま)
     flushing = true;
     const myRun = runId;
+    try {
+      await flushQueued(myRun);
+    } catch (e) {
+      // content 側の想定外の例外 (バッチ単位の例外は worker が数える)。件数が分からないので 1 件以上の未訳として数え、
+      // done を partial にする (無言で完了にしない)。flushing は必ず下ろし、以後の flush を止めない。
+      dbg("flush error", e);
+      if (myRun === runId) droppedTransient++;
+    } finally {
+      // 自分の run のときだけ flushing を下ろす。await 中に再翻訳 (startTranslate) が始まると、新 run は
+      // flushing=false にリセットして自分の flush を走らせる。古い flush がここで無条件に下ろすと、走行中の
+      // 新 flush を「走っていない」と見なし、新 run の 1.5 秒保険タイマー (maybeAnnounceDone) が訳し終える前に
+      // done を通知してしまう (T-D1)。他 run の flushing はその run の flush / startTranslate が管理する。
+      if (myRun === runId) flushing = false;
+    }
+    if (myRun !== runId) return;
+    if (fatal) { clearRetryWaiting(); notifyProgress("error", { detail: fatal }); return; }
+    // 走行中に新規追加された分があれば次サイクルで処理 (停止中なら scheduleFlush が停止明けまで遅らせる)
+    if (translating && queue.length > 0) { scheduleFlush(); return; }
+    maybeAnnounceDone(myRun);
+  }
+
+  // タイムアウト以外でプロバイダが応答した (訳・部分訳・縮小要求・HTTP ステータス付きの失敗)。network・runtime・empty 等は
+  // 応答とみなさない。応答したら連続タイムアウトの計数と停止を解く。fatal は run を止めるので対象外。
+  function providerAnswered(outcome, res) {
+    if (outcome.kind === "apply" || outcome.kind === "partial" || outcome.kind === "requeue") return true;
+    return outcome.kind === "drop" && Boolean(res) && res.error === "http";
+  }
+
+  // プロバイダの応答を受けたときの解除。連続タイムアウトの計数・停止・試し送信待ちを戻し、世代を進める
+  // (送信済みで疑わしいバッチは世代が違えば連続 1 回目として扱う)。
+  function noteProviderAnswered() {
+    consecutiveTimeouts = 0; stallUntil = 0; stallProbe = false; answerSeq++;
+  }
+
+  // 応答 1 件の分類結果ごとの副作用。worker を止める場合だけ理由 ("fatal" / "stall" / "giveup") を返す。
+  // 応答の分類 (判定の順序と条件) は TranslationBatch.classifyBatchResult が単一ソース。ここは副作用だけを持つ。
+  function handleBatchResult(batch, res) {
+    const outcome = TranslationBatch.classifyBatchResult(res, { isNmt: isNmtProvider(), quotaScope: quotaScope(res) });
+    if (providerAnswered(outcome, res)) noteProviderAnswered();
+    else if (batch.probe && outcome.kind !== "timeout") stallProbe = false; // タイムアウト以外で終わった試し送信は、以後の送信を試しサイズに固定しない (疑わしいままは変えない)
+    if (outcome.kind === "apply") {
+      applyTranslations(batch, res.translations);
+      rememberTranslations(batch, res.translations, true); // 正常応答 → 訳文=原文 (変化なし) もキャッシュし再送信を断つ
+    } else if (outcome.kind === "fatal") {
+      // 全体中断して popup/FAB に理由を通知する。分類器が fatal にするのは次のとき:
+      //  - no_api_key: キーが無いなら何も訳せない
+      //  - LLM の恒久エラー 401/403 (キー無効/失効)・400 (リクエスト不正)・404 (モデル無し): 全バッチ同型に失敗する。
+      //    skip して done にすると「未翻訳なのにエラーも出ない (理由不明で詰む)」ため、無言 skip せず原因を見せる。
+      //    入力サイズ起因の 400/413 (TranslationBatch.isOversize) はバッチ固有なので fatal にせず requeue へ流す。
+      //  - 無料枠の 1 日上限 (RPD) / 残高切れの 429: リトライも並列削減も無駄。errorText が statusQuotaDaily へ展開する
+      //  - allFailed: バッチ全件失敗 (MyMemory クォータ枯渇等)。無言で done にせずエラー通知する
+      fatal = res;
+      return "fatal";
+    } else if (outcome.kind === "partial") {
+      // 一時エラーでも部分的に成功した訳文は適用する (MyMemory は 1 件の 429/通信失敗で
+      // バッチ全体が ok:false になるが成功分は translations に入る)。失敗分は原文のままなので
+      // applyTranslations が書き換えをスキップし、全ノードは処理済み化されて再翻訳ループも防ぐ。
+      applyTranslations(batch, res.translations);
+      markFailedTranslations(batch, res.failedIndices);
+      rememberTranslations(batch, res.translations, false); // 部分成功 → 原文返しは失敗かもしれずキャッシュしない
+    } else if (outcome.kind === "requeue") {
+      // LLM 出力が途中で切れた/入力上限を超えた。確定済みの partial (nodeValue が訳文へ
+      // 書き換わったノード) はそのまま残し、まだ原文のままのノードだけ能動的に queue へ戻す。
+      // queue に積めば flush 末尾の queue.length>0 判定で再 flush され、BatchTuner が縮めたサイズで
+      // 訳し直される。「将来の ingest/スクロール頼み」で done を誤announceし、手動再実行まで未訳放置に
+      // なるのを防ぐ。無限ループ防止に再キュー回数を INCOMPLETE_REQUEUE_MAX で打ち切り、超えたら諦める。
+      // nextBatchSize が BatchTuner.MIN で下げ止まる場合も、失敗した実 batch の半分以下へ必ず縮める。
+      // 1 要素はこれ以上分割できないため同じ入力を再送せず、partial として正直に終了する。
+      requeueIncompleteBatch(batch, res);
+    } else if (outcome.kind === "timeout") {
+      // 非ストリームの 60 秒タイムアウト。連続 1 回目は半分で 1 回だけ送り直す (1 要素・上限到達は再送待ち)。
+      // 連続 2 回目以降は停止 ("stall": 未送信も queue へ戻す)、疑わしいバッチの再タイムアウトは打ち切り ("giveup")。
+      return requeueTimedOutBatch(batch, res);
+    } else {
+      // 訳文を伴わない失敗。retryLater (LLM の通信/runtime/429 分・不明/5xx) は再送待ちへ、それ以外は再翻訳ループを
+      // 防ぐため処理済み扱いで飛ばし、残りは続ける。transient (レート制限・混雑・通信・stale_session・empty/parse/build/
+      // exception・配列なし) は未訳ノード数に数え、done 時に「一部未翻訳」を正直に通知する (無言 skip で
+      // 「完了なのに訳されてない」を防ぐ)。null 応答・aborted・context 等は数えない。判定は classifyBatchResult が返す。
+      dropBatch(batch, outcome.transient, outcome.retryLater);
+    }
+    return false;
+  }
+
+  // flush 1 回分: queue のスナップショットを重複・陳腐化・メモ命中・予算で絞り、残りをワーカープールで送る。
+  async function flushQueued(myRun) {
     if (!currentBatchSize) currentBatchSize = (globalThis.BatchTuner && BatchTuner.DEFAULT) || 25;
 
     // この時点の queue をスナップショット: 重複と陳腐化 (切断/書換済/翻訳済) を除き、上→下にソート
     const seen = new Set();
     const pending = [];
+    const rewritten = new Map();
     for (const x of queue.splice(0, queue.length)) {
       if (seen.has(x.node)) continue;
       if (x.node.isConnected && x.node.nodeValue === x.text && !translatedNodes.has(x.node)) {
@@ -807,9 +1100,16 @@
         // 陳腐化 (切断/書換済/翻訳済) で捨てるノードは queuedNodes からも外す。残したままだと
         // 以後テキストが変わって再度対象になっても enqueue 冒頭のガードで永久にスキップされる。
         queuedNodes.delete(x.node);
+        if (isRewritten(x)) rewritten.set(x.node, x._y);
       }
     }
-    if (pending.length === 0) { flushing = false; maybeAnnounceDone(myRun); return; }
+    // 積んだ後に文言が変わっただけのノード (デバウンス中・停止中の書き換え) は捨てず、新しい文言で積み直す。
+    // 同じ node の新しいエントリが既にこの snapshot にあれば (応答解放の積み直し) 二重に積まない。
+    for (const [node, y] of rewritten) {
+      if (seen.has(node)) queuedNodes.add(node); // 古いエントリの除去で外した印を、新しいエントリのために戻す
+      else enqueue(node, y);
+    }
+    if (pending.length === 0) return;
     // 同一原文を既に訳済みなら API を呼ばずキャッシュ適用する (SPA 再レンダで Text 実体が変わった同文・
     // 繰り返し文言・原文書き戻しの「再翻訳」= 無駄な TRANSLATE_BATCH を防ぐ)。残りだけ API へ送る。
     const toSend = [];
@@ -818,126 +1118,91 @@
       if (cached !== undefined) { queuedNodes.delete(x.node); applyOne(x, cached); }
       else toSend.push(x);
     }
-    if (toSend.length === 0) {
-      flushing = false;
-      if (myRun === runId && translating && queue.length > 0) scheduleFlush();
-      else maybeAnnounceDone(myRun);
-      return;
-    }
+    if (toSend.length === 0) return;
     sortTopDown(toSend);
     // 同一 flush 内の「完全一致原文 + 同一文脈」は 1 要素だけ API へ送り、結果を全 Text node へ fan-out する。
     // 原文または文脈が 1 文字でも違えば統合しないため、会話上の意味が違う同じ短文へ別の訳を保持できる。
-    const groupedToSend = groupBatchItems(toSend);
+    // 入力予算は、その一意要素を上から下の順に数えて判定する (陳腐化・メモ命中・重複 fan-out は数えない)。
+    const groupedToSend = chargePageBudget(groupBatchItems(toSend));
+    if (groupedToSend.length === 0) return;
     if (!announced) notifyProgress("progress");
 
     // 共有カーソルから「その時点の currentBatchSize」個ずつ取り出す。
     // → BatchTuner が育てたサイズが同一 flush 内のあとのバッチにも即反映される (旧: flush 開始時のサイズで固定)。
     let cursor = 0;
+    // 未送信グループを取り出し (カーソルを末尾へ進め)、他の worker も次のバッチを切り出さないようにする。
+    const takeUnsent = () => {
+      const rest = groupedToSend.slice(cursor);
+      cursor = groupedToSend.length;
+      return rest;
+    };
+    // 停止明けの最初の flush は試し送信: worker 1 本・MIN 件以下だけ送り、残りは queue へ戻す。
+    const probe = stallProbe;
+    const minSize = (globalThis.BatchTuner && BatchTuner.MIN) || 1;
     async function worker() {
       while (cursor < groupedToSend.length) {
         if (myRun !== runId || fatal || !translating) return;
+        if (stallUntil > Date.now()) { returnUnsent(takeUnsent()); return; } // 別の worker が停止を始めた
         // 開始直後の数バッチは小サイズ (TTF 短縮 + 全ワーカーに分散)。以降は自動学習サイズ。
         let size;
-        if (warmupLeft > 0) { warmupLeft--; size = WARMUP_BATCH_SIZE; }
+        if (probe) size = Math.max(1, Math.min(minSize, currentBatchSize));
+        else if (warmupLeft > 0) { warmupLeft--; size = WARMUP_BATCH_SIZE; }
         else size = Math.max(1, currentBatchSize);
         const batch = groupedToSend.slice(cursor, cursor + size);
         cursor += batch.length;
-        const res = await sendBatchWithRetry(batch, myRun);
-        if (myRun !== runId) return;
-        for (const b of batch) releaseBatchItem(b);
-        // バッチサイズ自動学習は background(tuningMem) を単一ソースとし、ok/エラー問わず nextBatchSize を採用する。
-        if (res && res.nextBatchSize) currentBatchSize = res.nextBatchSize;
-        // 応答の分類 (判定の順序と条件) は TranslationBatch.classifyBatchResult が単一ソース。ここは副作用だけを持つ。
-        const outcome = TranslationBatch.classifyBatchResult(res, { isNmt: isNmtProvider(), quotaScope: quotaScope(res) });
-        if (outcome.kind === "apply") {
-          applyTranslations(batch, res.translations);
-          rememberTranslations(batch, res.translations, true); // 正常応答 → 訳文=原文 (変化なし) もキャッシュし再送信を断つ
-        } else if (outcome.kind === "fatal") {
-          // 全体中断して popup/FAB に理由を通知する。分類器が fatal にするのは次のとき:
-          //  - no_api_key: キーが無いなら何も訳せない
-          //  - LLM の恒久エラー 401/403 (キー無効/失効)・400 (リクエスト不正)・404 (モデル無し): 全バッチ同型に失敗する。
-          //    skip して done にすると「未翻訳なのにエラーも出ない (理由不明で詰む)」ため、無言 skip せず原因を見せる。
-          //    入力サイズ起因の 400/413 (TranslationBatch.isOversize) はバッチ固有なので fatal にせず requeue へ流す。
-          //  - 無料枠の 1 日上限 (RPD) / 残高切れの 429: リトライも並列削減も無駄。errorText が statusQuotaDaily へ展開する
-          //  - allFailed: バッチ全件失敗 (MyMemory クォータ枯渇等)。無言で done にせずエラー通知する
-          fatal = res;
-          return;
-        } else if (outcome.kind === "partial") {
-          // 一時エラーでも部分的に成功した訳文は適用する (MyMemory は 1 件の 429/通信失敗で
-          // バッチ全体が ok:false になるが成功分は translations に入る)。失敗分は原文のままなので
-          // applyTranslations が書き換えをスキップし、全ノードは処理済み化されて再翻訳ループも防ぐ。
-          applyTranslations(batch, res.translations);
-          markFailedTranslations(batch, res.failedIndices);
-          rememberTranslations(batch, res.translations, false); // 部分成功 → 原文返しは失敗かもしれずキャッシュしない
-        } else if (outcome.kind === "requeue") {
-          // LLM 出力が途中で切れた/入力上限を超えた。確定済みの partial (nodeValue が訳文へ
-          // 書き換わったノード) はそのまま残し、まだ原文のままのノードだけ能動的に queue へ戻す。
-          // queue に積めば flush 末尾の queue.length>0 判定で再 flush され、BatchTuner が縮めたサイズで
-          // 訳し直される。「将来の ingest/スクロール頼み」で done を誤announceし、手動再実行まで未訳放置に
-          // なるのを防ぐ。無限ループ防止に再キュー回数を INCOMPLETE_REQUEUE_MAX で打ち切り、超えたら諦める。
-          // nextBatchSize が BatchTuner.MIN で下げ止まる場合も、失敗した実 batch の半分以下へ必ず縮める。
-          // 1 要素はこれ以上分割できないため同じ入力を再送せず、partial として正直に終了する。
-          const attemptedCount = TranslationBatch.attemptedTextCount(res, batch.length);
-          if (attemptedCount > 1) currentBatchSize = Math.max(1, Math.min(currentBatchSize, Math.floor(attemptedCount / 2)));
-          for (const group of batch) {
-            for (const b of batchMembers(group)) {
-              if (!b.node.isConnected || b.node.nodeValue !== b.text || translatedNodes.has(b.node)) continue;
-              // 再キュー上限を超えて諦めたノードは未訳のまま残る。transient drop と同様に数え、
-              // done を partial で正直に通知する (「完了なのに一部未訳」の無言化を防ぐ)。
-              if (attemptedCount === 1 || (b.incompleteRetry || 0) >= INCOMPLETE_REQUEUE_MAX) {
-                translatedNodes.add(b.node); droppedTransient++; continue;
-              }
-              b.incompleteRetry = (b.incompleteRetry || 0) + 1;
-              queuedNodes.add(b.node);
-              queue.push(b);
-            }
-          }
-        } else {
-          // 訳文を伴わない一時エラーで諦めたバッチは、再翻訳ループを防ぐため処理済み扱いで飛ばし、残りは続ける。
-          // 429/503/通信などレート制限・混雑由来の諦めは未訳ノード数を数え、done 時に「一部未翻訳」を正直に通知する
-          // (無言 skip で「完了なのに訳されてない」を防ぐ)。
-          // stale_session (SW 再起動でセッション復元に失敗した後続バッチ) も未訳のまま残るので数える
-          // (通常は myRun ガード/ensurePageSessions で先に救済され、ここに来るのは縁ケースのみ)。
-          // transient の判定は classifyBatchResult が返す (null 応答・aborted・context 等は数えない)。
-          const isTransientDrop = outcome.transient;
-          for (const group of batch) {
-            for (const b of batchMembers(group)) {
-              translatedNodes.add(b.node);
-              if (isTransientDrop) droppedTransient++;
-            }
-          }
+        batch.suspect = consecutiveTimeouts > 0 || stallProbe; // 直前もタイムアウトだった送信が再び止まったら打ち切る
+        batch.answerSeq = answerSeq; // 戻るまでに別のバッチで応答があったら打ち切らない
+        batch.probe = probe;
+        if (probe) returnUnsent(takeUnsent());
+        try {
+          const res = await sendBatchWithRetry(batch, myRun);
+          if (myRun !== runId) return;
+          for (const b of batch) releaseBatchItem(b);
+          // バッチサイズ自動学習は background(tuningMem) を単一ソースとし、ok/エラー問わず nextBatchSize を採用する。
+          if (res && res.nextBatchSize) currentBatchSize = res.nextBatchSize;
+          refundCacheHits(batch, res);
+          const stop = handleBatchResult(batch, res);
+          // 止まったプロバイダへ残りを送り続けない: 停止は未送信を queue へ戻し、打ち切りは当該・未送信・queue を恒久未訳にする。
+          if (stop === "stall") returnUnsent(takeUnsent());
+          else if (stop === "giveup") giveUpPending(batch.concat(takeUnsent()));
+          if (stop) return;
+        } catch (e) {
+          // content 側の例外: このバッチは数える恒久未訳にし、他のバッチと flushing の解除は続ける。
+          // releaseBatchItem より前の例外でも queuedNodes を外す (残すと文言が変わっても二度と訳されない)。
+          dbg("batch error", e);
+          if (myRun !== runId) return;
+          if (probe) stallProbe = false; // 試し送信が応答なしで終わった (タイムアウトではない)
+          for (const g of batch) for (const m of batchMembers(g)) queuedNodes.delete(m.node);
+          dropBatch(batch, true);
         }
       }
     }
-    await Promise.all(Array.from({ length: concurrencyFor() }, worker));
-    // 自分の run のときだけ flushing を下ろす。await 中に再翻訳 (startTranslate) が始まると、新 run は
-    // flushing=false にリセットして自分の flush を走らせる。古い flush がここで無条件に下ろすと、走行中の
-    // 新 flush を「走っていない」と見なし、新 run の 1.5 秒保険タイマー (maybeAnnounceDone) が訳し終える前に
-    // done を通知してしまう (T-D1)。他 run の flushing はその run の flush / startTranslate が管理する。
-    if (myRun === runId) flushing = false;
-    if (fatal && myRun === runId) { notifyProgress("error", { detail: fatal }); return; }
-    // 走行中に新規追加された分があれば次サイクルで処理
-    if (myRun === runId && translating && queue.length > 0) { scheduleFlush(); return; }
-    maybeAnnounceDone(myRun);
+    await Promise.all(Array.from({ length: probe ? 1 : concurrencyFor() }, worker));
   }
 
   function scheduleFlush() {
     if (flushTimer || flushing || !translating) return;
-    const delay = firstFlush ? 0 : 200; // 初回は即時(最初の訳を早く出す)、以降は 200ms デバウンス
+    let delay = firstFlush ? 0 : 200; // 初回は即時(最初の訳を早く出す)、以降は 200ms デバウンス
     firstFlush = false;
+    if (stallUntil > Date.now()) delay = stallUntil - Date.now(); // プロバイダ停止中は停止明けまで待つ
     flushTimer = window.setTimeout(flush, delay);
   }
 
-  // 処理中バッチが無くキューも空なら、初回だけ done を通知 (以降のスクロール翻訳は ON のまま)
+  // 処理中バッチが無くキューも空 (静か) なら done を通知する。初回は常に通知し、以降 (スクロール翻訳は ON のまま) は
+  // 未訳の有無 (partial) が変わった遷移のときだけ done を再通知する。done の後に progress を送ってはいけない
+  // (SW が新 run とみなし FAB が loading へ戻る)。
   function maybeAnnounceDone(myRun) {
-    if (myRun !== runId || !translating || announced) return;
-    if (!flushing && queue.length === 0 && !flushTimer) {
-      dbg("DONE announced (queue 空) droppedTransient=", droppedTransient);
-      announced = true;
-      // レート制限/混雑(429/503)でリトライ枯渇し未訳のまま諦めたノードがあれば partial を立て、
-      // popup が「完了」ではなく「一部未翻訳(レート制限)」を出せるようにする (一部は訳せているので state は done のまま)。
-      notifyProgress("done", droppedTransient > 0 ? { partial: true } : undefined);
-    }
+    if (myRun !== runId || !translating || fatal) return;
+    if (flushing || queue.length > 0 || flushTimer) return;
+    // 恒久未訳 (リトライ枯渇・入力予算超過など) と再送待ちが 1 つでも残る間は「一部未翻訳」として正直に通知する。
+    const partial = droppedTransient > 0 || retryWaiting.size > 0;
+    const first = !announced;
+    if (!first && partial === announcedPartial) return;
+    dbg("DONE announced (queue 空) droppedTransient=", droppedTransient, "waiting=", retryWaiting.size);
+    announced = true;
+    announcedPartial = partial;
+    // 解消 (true→false) は SW が partial を解除できるよう partialResolved で通知する。
+    notifyProgress("done", partial ? { partial: true } : first ? undefined : { partialResolved: true });
   }
 
   function notifyProgress(state, extra) {
@@ -1072,6 +1337,7 @@
         // サイトが既存テキストノードを書き換えたケース (SPA/チャット等の文言差し替え)。
         const tn = m.target;
         budgetSkippedNodes.delete(tn); // 書き換えられたテキストは上限を再評価する
+        retryWaiting.delete(tn); // 再送待ちだったノードは新しい文言として取り込み直す (古い item を再送しない)
         if (translatedNodes.has(tn)) {
           // (a) 我々が書いた訳文のままなら無視 (自己書き換えでの再発火/ループ防止)。必ず最初に判定する。
           if (tn.nodeValue === writtenValue.get(tn)) continue;
@@ -1194,6 +1460,8 @@
     pendingAttrRoots = new Set();
     for (const id of reingestTimers) window.clearTimeout(id);
     reingestTimers = [];
+    clearRetryWaiting(); // 再送待ちとそのタイマーも破棄 (restore・shutdown・SPA 遷移・run 切替・skip はここを通る)
+    consecutiveTimeouts = 0; stallUntil = 0; stallProbe = false; answerSeq++; // 停止は flushTimer の遅延でしかないので一緒に破棄する
     queue.length = 0;
     pendingBatches.clear(); // 復元時に in-flight の streaming partial 紐付けを破棄 (stale 適用防止)
     observedShadowRoots = new WeakSet();
@@ -1337,12 +1605,16 @@
     runId += 1;
     const myRun = runId;
     announced = false;
+    announcedPartial = false;
     fatal = null;
     droppedTransient = 0;
+    clearRetryWaiting();
+    budgetCharged = new WeakMap();
     flushing = false;
     firstFlush = true;
     currentBatchSize = 0;
     warmupLeft = WARMUP_BATCHES; // 開始直後の数バッチは小さく投げて最初の訳を早く出す
+    consecutiveTimeouts = 0; stallUntil = 0; stallProbe = false; answerSeq++;
     queue.length = 0;
     queuedNodes = new WeakSet();
     pageTextCount = 0;

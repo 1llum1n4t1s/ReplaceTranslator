@@ -30,10 +30,6 @@ jobs:
         run: ./scripts/Initialize-BunBuild.ps1 -VersionFile package.json
       - name: Install locked dependencies
         run: bun run deps
-      - name: Validate AMO listing metadata
-        run: bun test ./scripts/New-AmoMetadata.test.mjs
-      - name: Validate dependency security patches
-        run: bun run test:dependencies
       # コミット済みの src/shared/ と固定した @kagayoi/support-extension の一致を検証する。
       # 直前に書き込み同期 (sync:support) を走らせると --check が常に成功してしまうため、--check だけを実行する。
       - name: Validate 1

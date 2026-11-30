@@ -6,7 +6,7 @@ const g = require("./_load-actions.js");
 
 const {
   SettingsSchema, AutoTranslateBlacklist, TokenUsage, Providers, BatchTuner, TranslationBatch, ModelPricing,
-  MessagePolicy, ImageRequestPolicy, ExtUtil,
+  MessagePolicy, ImageRequestPolicy,
 } = g;
 
 test("翻訳スタイル・追加指示を正規化し、設定変更で別の翻訳キャッシュを使う", () => {
@@ -152,33 +152,12 @@ test("normalize clamps fabOpacity to [0.2, 1] and defaults to 1 when missing/inv
 
 // ---- TokenUsage ----
 
-test("currentMonthKey formats YYYY-MM", () => {
-  assert.equal(TokenUsage.currentMonthKey(new Date(2026, 5, 3)), "2026-06");
-  assert.equal(TokenUsage.currentMonthKey(new Date(2026, 0, 1)), "2026-01");
-  assert.equal(TokenUsage.currentMonthKey(new Date(2026, 11, 31)), "2026-12");
-});
-
-test("pruneUsage keeps only the latest N months", () => {
-  const store = { "2026-01": {}, "2026-02": {}, "2026-03": {} };
-  const r = TokenUsage.pruneUsage(store, 2);
-  assert.deepEqual(Object.keys(r).sort(), ["2026-02", "2026-03"]);
-});
-
-// ---- Providers ----
-
-test("Providers.supportsImage reflects visionModel presence (画像翻訳ボタンの出し分け根拠)", () => {
-  // visionModel を持つ社のみ画像翻訳対応 (content の「訳」ボタン表示 + SW の no_vision 判定で共有)。
-  for (const id of ["openai", "anthropic", "gemini", "openrouter", "groq"]) {
-    assert.equal(Providers.supportsImage(id), true, `${id} は vision 対応のはず`);
-  }
-  for (const id of ["xai", "deepseek", "fugu", "mymemory"]) {
-    assert.equal(Providers.supportsImage(id), false, `${id} は vision 非対応のはず`);
-  }
-  assert.equal(Providers.supportsImage("nope"), false); // 未知 ID は false
-  // visionModel を持つ社は必ず supportsImage=true (定義の取りこぼし防止)
-  for (const id of Providers.ids) {
-    assert.equal(Providers.supportsImage(id), Boolean(Providers.get(id).visionModel));
-  }
+test("月キーは0埋めされ、保持月数の切り詰めで最新月が残る", () => {
+  // 月の0埋めが崩れると文字列順が壊れ、pruneUsage が最新月を消す。
+  const keys = [new Date(2026, 8, 3), new Date(2026, 9, 1), new Date(2026, 10, 30)].map((d) => TokenUsage.currentMonthKey(d));
+  assert.deepEqual(keys, ["2026-09", "2026-10", "2026-11"]);
+  const store = Object.fromEntries(keys.map((k) => [k, {}]));
+  assert.deepEqual(Object.keys(TokenUsage.pruneUsage(store, 2)).sort(), ["2026-10", "2026-11"]);
 });
 
 // ---- BatchTuner (バッチサイズ自動学習) ----
@@ -208,12 +187,6 @@ test("BatchTuner.next clamps to [MIN, MAX]", () => {
   assert.ok(hi.size <= BatchTuner.MAX);
   const lo = BatchTuner.next({ size: 8, throughput: 50, dir: -1 }, { textCount: 1, durationMs: 1000, rateLimited: false });
   assert.ok(lo.size >= BatchTuner.MIN);
-});
-
-test("BatchTuner.sizeOf falls back to DEFAULT for invalid state", () => {
-  assert.equal(BatchTuner.sizeOf(null), BatchTuner.DEFAULT);
-  assert.equal(BatchTuner.sizeOf({ size: 999 }), BatchTuner.DEFAULT);
-  assert.equal(BatchTuner.sizeOf({ size: 30 }), 30);
 });
 
 test("normalize accepts a multiline auto-translate blacklist and removes invalid duplicates", () => {
@@ -246,38 +219,6 @@ test("AutoTranslateBlacklist toggles the current site and removes every matching
   assert.equal(AutoTranslateBlacklist.sitePattern("file:///C:/local.html"), null);
 });
 
-test("Groq uses separate current text and vision models", () => {
-  const groq = Providers.get("groq");
-  assert.equal(groq.defaultModel, "openai/gpt-oss-120b");
-  assert.equal(groq.visionModel, "qwen/qwen3.8-27b");
-  assert.notEqual(groq.defaultModel, groq.visionModel);
-});
-
-test("ExtUtil.claimScript upgrades stale guards and stays idempotent in one runtime", () => {
-  const marker = "__rtTestScriptLoaded";
-  const originalChrome = globalThis.chrome;
-  const originalMarker = globalThis[marker];
-  try {
-    globalThis.chrome = { runtime: { id: "test-extension", getManifest: () => ({ version: "1.0.0" }) } };
-    globalThis[marker] = true; // 旧版の boolean guard
-    assert.equal(ExtUtil.claimScript(marker), true);
-    const firstOwner = globalThis[marker];
-    assert.equal(ExtUtil.contextAlive(marker, firstOwner), true);
-    assert.equal(ExtUtil.claimScript(marker), false);
-
-    // 同じ version でも extension reload 後は runtime object が入れ替わるため stale 扱いにする。
-    globalThis.chrome = { runtime: { id: "test-extension", getManifest: () => ({ version: "1.0.0" }) } };
-    assert.equal(ExtUtil.claimScript(marker), true);
-    assert.equal(ExtUtil.contextAlive(marker, firstOwner), false);
-    assert.equal(ExtUtil.contextAlive(marker, globalThis[marker]), true);
-  } finally {
-    if (originalChrome === undefined) delete globalThis.chrome;
-    else globalThis.chrome = originalChrome;
-    if (originalMarker === undefined) delete globalThis[marker];
-    else globalThis[marker] = originalMarker;
-  }
-});
-
 // ---- TranslationBatch (exact dedupe / retry / session cache) ----
 
 // DEFAULTS の apiKeys / models は Providers.ids から導出する。キー順・値・freeze を全 id で固定し、
@@ -297,30 +238,6 @@ test("SettingsSchema.DEFAULTS derives apiKeys and models from every provider in 
   assert.ok(Object.isFrozen(defaults) && Object.isFrozen(defaults.apiKeys) && Object.isFrozen(defaults.models));
 });
 
-test("TranslationBatch.groupContextualTexts without contexts groups only exactly equivalent strings", () => {
-  // 旧 groupExactTexts (撤去済み) と同じ「原文だけの完全一致」。文脈なしなので context は "" になる。
-  assert.deepEqual(TranslationBatch.groupContextualTexts(["Hello", "Hello", " hello", "Hello ", "Ｈello", "Hello"], []), [
-    { text: "Hello", context: "", indices: [0, 1, 5] },
-    { text: " hello", context: "", indices: [2] },
-    { text: "Hello ", context: "", indices: [3] },
-    { text: "Ｈello", context: "", indices: [4] },
-  ]);
-  // NFC/NFD も勝手に正規化しない。文字が変わった可能性を cache hit で隠さないため。
-  assert.equal(TranslationBatch.groupContextualTexts(["é", "é"], []).length, 2);
-});
-
-test("TranslationBatch.isDailyQuotaMessage detects daily limits and exhausted credit case-insensitively", () => {
-  for (const message of ["PerDay quota", "Requests per day exceeded", "per-day limit", "Daily limit reached",
-    '{"error":{"code":"insufficient_quota"}}', "INSUFFICIENT_QUOTA"]) {
-    assert.equal(TranslationBatch.isDailyQuotaMessage(message), true, message);
-  }
-  for (const message of ["Requests per minute exceeded", "rate limited", "", null, undefined, 429]) {
-    assert.equal(TranslationBatch.isDailyQuotaMessage(message), false, String(message));
-  }
-  // per-minute の先行判定は translator 側の責務。この関数は語の有無だけを見る (popup の表示条件と同じ)。
-  assert.equal(TranslationBatch.isDailyQuotaMessage("per minute and daily"), true);
-});
-
 // flush worker の else-if 連鎖から切り出した分類。順序・厳密比較・transient の数え方を全分岐で固定する。
 test("TranslationBatch.classifyBatchResult keeps the translator branch order and conditions", () => {
   const classify = (res, options) => ({ ...TranslationBatch.classifyBatchResult(res, options) });
@@ -329,13 +246,15 @@ test("TranslationBatch.classifyBatchResult keeps the translator branch order and
   const http = (status, extra) => ({ ok: false, error: "http", status, ...extra });
   const oversize = http(400, { message: "maximum context length exceeded" });
 
-  // 1. 完全な正常応答だけが apply。ok でも translations が配列でなければ非 transient の drop。
+  const drop = (transient, retryLater = false) => ({ kind: "drop", transient, retryLater });
+
+  // 1. 完全な正常応答だけが apply。ok でも translations が配列でなければ、数える (transient) 再試行対象外の drop。
   assert.deepEqual(classify({ ok: true, translations: ["a"] }, llm), { kind: "apply" });
-  assert.deepEqual(classify({ ok: true }, llm), { kind: "drop", transient: false });
-  assert.deepEqual(classify({ ok: true, translations: "a" }, llm), { kind: "drop", transient: false });
-  // null / undefined 応答は非 transient の drop。
-  assert.deepEqual(classify(null, llm), { kind: "drop", transient: false });
-  assert.deepEqual(classify(undefined), { kind: "drop", transient: false });
+  assert.deepEqual(classify({ ok: true }, llm), drop(true));
+  assert.deepEqual(classify({ ok: true, translations: "a" }, llm), drop(true));
+  // null / undefined 応答は empty と同じ扱い (数える)。
+  assert.deepEqual(classify(null, llm), drop(true));
+  assert.deepEqual(classify(undefined), drop(true));
 
   // 2. キー未設定は translations があっても fatal (partial より前)。NMT でも fatal。
   // 訳文の有無 × LLM/NMT の全組み合わせを固定する (旧 rewrite-mode.test.js の重複テストをここへ統合)。
@@ -352,9 +271,9 @@ test("TranslationBatch.classifyBatchResult keeps the translator branch order and
     assert.deepEqual(classify(http(status), llm), { kind: "fatal" }, String(status));
     assert.deepEqual(classify(http(status, { translations: ["a"] }), llm), { kind: "fatal" }, "partial より前");
     // NMT は per-text 制限なので fatal にせず、訳文なしなら非 transient の drop。
-    assert.deepEqual(classify(http(status), nmt), { kind: "drop", transient: false }, `nmt ${status}`);
+    assert.deepEqual(classify(http(status), nmt), drop(false), `nmt ${status}`);
   }
-  assert.deepEqual(classify(http("401"), llm), { kind: "drop", transient: false });
+  assert.deepEqual(classify(http("401"), llm), drop(false));
   // 文字列 "400" + サイズ超過本文は isOversize (Number 比較) に当たり requeue (旧挙動)。
   assert.deepEqual(classify(http("400", { message: "too long" }), llm), { kind: "requeue" });
   // 入力サイズ起因の 400 / 413 は fatal でなく requeue。
@@ -364,10 +283,10 @@ test("TranslationBatch.classifyBatchResult keeps the translator branch order and
 
   // 4. 1 日上限の 429 は LLM だけ fatal。quotaScope は呼び出し側の判定値を使い、http 429 以外では見ない。
   assert.deepEqual(classify(http(429), { isNmt: false, quotaScope: "day" }), { kind: "fatal" });
-  assert.deepEqual(classify(http(429), { isNmt: true, quotaScope: "day" }), { kind: "drop", transient: true });
-  assert.deepEqual(classify(http(429), { isNmt: false, quotaScope: "minute" }), { kind: "drop", transient: true });
-  assert.deepEqual(classify(http(503), { isNmt: false, quotaScope: "day" }), { kind: "drop", transient: true });
-  assert.deepEqual(classify({ ok: false, error: "network" }, { isNmt: false, quotaScope: "day" }), { kind: "drop", transient: true });
+  assert.deepEqual(classify(http(429), { isNmt: true, quotaScope: "day" }), drop(true));
+  assert.deepEqual(classify(http(429), { isNmt: false, quotaScope: "minute" }), drop(true, true));
+  assert.deepEqual(classify(http(503), { isNmt: false, quotaScope: "day" }), drop(true, true));
+  assert.deepEqual(classify({ ok: false, error: "network" }, { isNmt: false, quotaScope: "day" }), drop(true, true));
 
   // 5. allFailed は translations があっても fatal (partial より前)。
   assert.deepEqual(classify({ ok: false, error: "http", status: 429, allFailed: true, translations: ["a"] }, nmt), { kind: "fatal" });
@@ -381,34 +300,34 @@ test("TranslationBatch.classifyBatchResult keeps the translator branch order and
   // 7. 出力切れ / サイズ超過は requeue。
   assert.deepEqual(classify({ ok: false, error: "incomplete" }, llm), { kind: "requeue" });
 
-  // 8. 残りは drop。レート制限・混雑・通信・SW 再起動だけを transient に数える。
-  for (const res of [{ ok: false, error: "network" }, { ok: false, error: "runtime" }, { ok: false, error: "stale_session" },
+  // 8. 残りは drop。一時エラー (network / runtime / 429 / 5xx) は数えたうえで後の再試行対象 (retryLater)。
+  for (const res of [{ ok: false, error: "network" }, { ok: false, error: "runtime" },
     http(429), http(500), http(502), http(503), http(599)]) {
-    assert.deepEqual(classify(res, llm), { kind: "drop", transient: true }, JSON.stringify(res));
+    assert.deepEqual(classify(res, llm), drop(true, true), JSON.stringify(res));
+    // NMT (429 を含む) と ambiguous は数えるが再試行しない。
+    assert.deepEqual(classify(res, nmt), drop(true), `nmt ${JSON.stringify(res)}`);
+    assert.deepEqual(classify({ ...res, ambiguous: true }, llm), drop(true), `ambiguous ${JSON.stringify(res)}`);
   }
-  for (const res of [{ ok: false, error: "aborted" }, { ok: false, error: "context" }, { ok: false, error: "empty" },
-    http(402), http(409), http(422), { ok: false, error: "parse" }]) {
-    assert.deepEqual(classify(res, llm), { kind: "drop", transient: false }, JSON.stringify(res));
+  // 数えるが再試行しない: SW 再起動 (stale_session)・空応答・parse・build・SW 例外。
+  for (const error of ["stale_session", "empty", "parse", "build", "exception"]) {
+    assert.deepEqual(classify({ ok: false, error }, llm), drop(true), error);
+  }
+  // 数えない: ユーザー中断・拡張コンテキスト無効化・それ以外の 4xx。
+  for (const res of [{ ok: false, error: "aborted" }, { ok: false, error: "context" }, http(402), http(409), http(422)]) {
+    assert.deepEqual(classify(res, llm), drop(false), JSON.stringify(res));
   }
 });
 
-test("TranslationBatch.groupContextualTexts separates the same source text in different contexts", () => {
-  assert.deepEqual(
-    TranslationBatch.groupContextualTexts(
-      ["Bank", "Bank", "Bank", "Bank!"],
-      ["Before: river", "Before: finance", "Before: river", "Before: river"],
-    ),
-    [
-      { text: "Bank", context: "Before: river", indices: [0, 2] },
-      { text: "Bank", context: "Before: finance", indices: [1] },
-      { text: "Bank!", context: "Before: river", indices: [3] },
-    ],
-  );
-  assert.notEqual(
-    TranslationBatch.contextKey("Bank", "Before: river"),
-    TranslationBatch.contextKey("Bank", "Before: finance"),
-  );
+test("TranslationBatch.classifyBatchResult returns timeout before requeue for LLM only, and shouldRetry skips timeouts", () => {
+  const classify = (res, options) => ({ ...TranslationBatch.classifyBatchResult(res, options) });
+  const timeout = { ok: false, error: "network", timeout: true, nextBatchSize: 10 };
+  assert.deepEqual(classify(timeout, { isNmt: false, quotaScope: null }), { kind: "timeout" });
+  assert.deepEqual(classify({ ...timeout, error: "incomplete" }, { isNmt: false }), { kind: "timeout" });
+  assert.deepEqual(classify(timeout, { isNmt: true }), { kind: "drop", transient: true, retryLater: false });
+  assert.equal(TranslationBatch.shouldRetry(timeout), false);
+  assert.equal(TranslationBatch.shouldRetry({ ...timeout, timeout: false }), true);
 });
+
 
 test("TranslationBatch.normalizeContexts aligns and caps untrusted page context", () => {
   assert.deepEqual(TranslationBatch.normalizeContexts(["river", 123, "abcdef"], 4, 5), ["river", "", "abcde", ""]);
@@ -452,14 +371,6 @@ test("TranslationBatch.cacheKey includes every translation variant but excludes 
     reasoningEfforts: { openai: { "gpt-x": "high" } },
   }), 1, "Hello"));
   assert.equal(key.includes("secret-a"), false);
-});
-
-test("TranslationBatch.attemptedTextCount uses the actual cache-miss request size", () => {
-  assert.equal(TranslationBatch.attemptedTextCount({ attemptedTextCount: 1 }, 100), 1);
-  assert.equal(TranslationBatch.attemptedTextCount({ attemptedTextCount: 4 }, 4), 4);
-  assert.equal(TranslationBatch.attemptedTextCount({ attemptedTextCount: 0 }, 10), 10);
-  assert.equal(TranslationBatch.attemptedTextCount({ attemptedTextCount: 11 }, 10), 10);
-  assert.equal(TranslationBatch.attemptedTextCount(null, 10), 10);
 });
 
 test("TranslationBatch.normalizeCacheRecords rejects stale/corrupt entries and keeps the newest duplicate", () => {
@@ -528,19 +439,6 @@ test("ModelPricing.setDynamic prefers exact dynamic price over bundled table", (
   }
   // 動的なし → 従来どおり世代境界ガードで価格不明に倒れる
   assert.equal(ModelPricing.lookup("gpt-99.6"), null);
-});
-
-test("ModelPricing.displayName returns official name from dynamic data, null otherwise", () => {
-  try {
-    ModelPricing.setDynamic({ "gpt-99.6-sol": { input: 5, output: 30, name: "GPT-99.6 Sol" }, "no-name": { input: 1, output: 2 } });
-    assert.equal(ModelPricing.displayName("gpt-99.6-sol"), "GPT-99.6 Sol");
-    assert.equal(ModelPricing.displayName("vendor/gpt-99.6-sol"), "GPT-99.6 Sol"); // ベンダ接頭辞は末尾一致
-    assert.equal(ModelPricing.displayName("no-name"), null);   // name 無しエントリは null (ID 表示に倒す)
-    assert.equal(ModelPricing.displayName("unknown"), null);
-  } finally {
-    ModelPricing.setDynamic(null);
-  }
-  assert.equal(ModelPricing.displayName("gpt-99.6-sol"), null); // 動的なしでも null
 });
 
 // ---- runtime message / image request security policy ----

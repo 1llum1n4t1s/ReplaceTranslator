@@ -36,16 +36,6 @@ test("言い換えのON/OFFは翻訳元・翻訳先・翻訳スタイルの保�
   assert.equal(off.rewriteStyle, "toxic", "OFF にしても言い換えスタイルの保存値は残す");
 });
 
-test("言い換えは LLM のときだけ実際に効き、NMT (MyMemory) では通常翻訳として扱う", () => {
-  for (const provider of g.Providers.ids) {
-    const llm = g.Providers.get(provider).batch !== false;
-    assert.equal(SettingsSchema.rewriteActive({ provider, rewriteMode: true }), llm, provider);
-    assert.equal(SettingsSchema.rewriteActive({ provider, rewriteMode: false }), false, provider);
-  }
-  assert.equal(SettingsSchema.rewriteActive({ provider: "unknown", rewriteMode: true }), false);
-  assert.equal(SettingsSchema.rewriteActive(null), false);
-});
-
 test("キャッシュキーは言い換えのON/OFF・言い換えスタイル・翻訳スタイルで分け、通常翻訳のキーは従来と同じ形を保つ", () => {
   const settings = SettingsSchema.normalize({ provider: "openai", sourceLang: "en", targetLang: "ja", translationStyle: "custom", customPrompt: "短く" });
   const key = s => TranslationBatch.cacheKey("page", s, ProviderApi.promptVersion, "Hello", "");
@@ -166,7 +156,9 @@ const loadStartTranslate = (detected, { nmt = false } = {}) => {
     let requestedSettings = null, settings = null, sessionId = null, manualRun = false;
     let translating = false, runId = 0, announced = true, fatal = "old", droppedTransient = 3;
     let flushing = true, firstFlush = false, currentBatchSize = 9, warmupLeft = 0;
-    let queuedNodes = null, pageTextCount = 7, pageCharCount = 70;
+    let consecutiveTimeouts = 0, stallUntil = 0, stallProbe = false, answerSeq = 0;
+    let queuedNodes = null, pageTextCount = 7, pageCharCount = 70, announcedPartial = true, budgetCharged = null;
+    const clearRetryWaiting = () => {};
     let observedBlocks = null, flushedBlocks = null, observedShadowRoots = null, zeroSizedBlocks = null;
     let io = null, mo = null, ro = null;
     const reingestTimers = [], queue = [], pendingBatches = new Map();

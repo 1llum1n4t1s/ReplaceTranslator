@@ -6,6 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const { SettingsSchema, AutoTranslateBlacklist, Providers } = require("./_load-actions.js");
+const { sourceBetween } = require("./_source.js");
 
 // keyWarning: true のときは updateKeyWarning を実ソースから切り出して使う (既定はスタブ)。
 // プロバイダ別の操作可否 (MyMemory で言い換えを無効化する等) を実装どおりに確かめるため。
@@ -13,9 +14,13 @@ const startupHarness = ({ keyWarning = false } = {}) => {
   const popup = fs.readFileSync(path.join(__dirname, "../src/popup/popup.js"), "utf8");
   const controls = new Map();
   const requests = [];
+  const statuses = []; // 翻訳タブの #status へ出した文言
   const timers = new Map();
   let nextTimer = 0;
   let directionUpdates = 0;
+  const uiLanguage = "de"; // Localizer が差し替えた getUILanguage の戻り値 (ブラウザ既定ロケールとは別の言語)
+  const chrome = { runtime: { lastError: null, sendMessage: (message, callback) => requests.push({ message, callback }) },
+    i18n: { getUILanguage: () => uiLanguage } };
   const document = { activeElement: null, createElement: () => ({ textContent: "" }) };
   const navigator = {}; // クイック翻訳のコピー (navigator.clipboard) をテストごとに差し替える
   const window = { setTimeout: fn => { const id = ++nextTimer; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id) };
@@ -26,22 +31,22 @@ const startupHarness = ({ keyWarning = false } = {}) => {
       controls.set(id, { value: "", checked: false, textContent: "", listeners: {},
         classList: { add: name => classes.add(name), remove: name => classes.delete(name),
           contains: name => classes.has(name), toggle(name, force) { if (force) classes.add(name); else classes.delete(name); } },
-        addEventListener(event, fn) { this.listeners[event] = fn; }, setAttribute() {}, focus() {},
+        addEventListener(event, fn) { this.listeners[event] = fn; }, setAttribute() {}, focus() {}, closest: () => null,
         replaceChildren() { this.textContent = ""; }, appendChild(child) { this.textContent += child.textContent; } });
     }
     return controls.get(id);
   };
-  const startup = popup.slice(popup.indexOf("    const loadState = "),
-    popup.indexOf('    document.querySelectorAll(".tab").forEach', popup.indexOf("  function init()")));
-  const keys = popup.slice(popup.indexOf("  function reflectKeys()"), popup.indexOf("  // ---- 共通 ----"));
-  const common = popup.slice(popup.indexOf("  function reflectStyleLanguage()"), popup.indexOf("  async function getActiveTab"));
-  const quick = popup.slice(popup.indexOf("  let rerunQuickTranslate ="), popup.indexOf("  function init()"));
-  const listeners = popup.slice(popup.indexOf('    $("sync-settings").addEventListener'),
-    popup.indexOf("    // ショートカット変更:"));
+  const startup = sourceBetween(popup, "    const loadState = ", '    document.querySelectorAll(".tab").forEach');
+  const keys = sourceBetween(popup, "  function reflectKeys()", "  // ---- 共通 ----");
+  const common = sourceBetween(popup, "  function reflectStyleLanguage()", "  async function getActiveTab");
+  const quick = sourceBetween(popup, "  let rerunQuickTranslate =", "  function init()");
+  const listeners = sourceBetween(popup, '    $("sync-settings").addEventListener', "    // ショートカット変更:");
   const keyWarningSource = keyWarning
-    ? popup.slice(popup.indexOf("  function updateKeyWarning()"), popup.indexOf("  function selectProvider("))
+    ? sourceBetween(popup, "  function updateKeyWarning()", "  function selectProvider(")
     : "";
+  const numberFormat = sourceBetween(popup, "  function formatNumber(", "  function applyI18n()");
   const api = vm.runInNewContext(`(() => {
+    ${numberFormat}
     ${keyWarningSource}
     ${keys}
     ${common}
@@ -49,13 +54,13 @@ const startupHarness = ({ keyWarning = false } = {}) => {
     return { save, reflect, saveBlacklist, addCurrentSiteToBlacklist, bindKeyAutosave, setupQuickTranslate, bind() { ${listeners} }, start() { ${startup} } };
   })()`, { state, SettingsSchema, AutoTranslateBlacklist, Providers: { ids: ["openai", "xai"], get: id => Providers.get(id) },
     Actions: { APPLY_SETTINGS: "APPLY_SETTINGS", GET_STATE: "GET_STATE", TRANSLATE_BATCH: "TRANSLATE_BATCH" }, $: element,
-    chrome: { runtime: { lastError: null, sendMessage: (message, callback) => requests.push({ message, callback }) } },
+    chrome,
     getActiveTab: async () => ({ id: 1, url: "https://chatgpt.com/c/6aa436e4-b728-83ee-b1c1-c7d62b8379cb" }),
     document, navigator, window,
-    msg: key => key, setStatus: () => {}, errorText: () => "error", renderProviderList: () => {},
+    msg: key => key, setStatus: text => { statuses.push(text); element("status").textContent = text; }, errorText: () => "error", renderProviderList: () => {},
     updateKeyWarning: () => {}, updateQtDir: () => { directionUpdates++; }, loadModels: () => {},
   });
-  return { api, state, element, requests, document, navigator, timers, get directionUpdates() { return directionUpdates; },
+  return { api, state, element, requests, statuses, document, navigator, timers, chrome, get directionUpdates() { return directionUpdates; },
     runTimers() { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); } };
 };
 
@@ -145,13 +150,6 @@ test("言い換えスタイルの方言・ギャル文字は翻訳先が日本�
   }
   assert.equal(h.element("rewrite-style").value, "mild", "日本語以外の翻訳先では mild として表示する");
   assert.equal(h.state.settings.rewriteStyle, "osaka", "保存値は書き換えない");
-});
-
-test("popup には廃止した翻訳先の「自動判定」が無い", () => {
-  const html = fs.readFileSync(path.join(__dirname, "..", "src/popup/popup.html"), "utf8");
-  const js = fs.readFileSync(path.join(__dirname, "..", "src/popup/popup.js"), "utf8");
-  assert.doesNotMatch(html, /id="target-rewrite-auto"/);
-  assert.doesNotMatch(js, /"target-rewrite-auto"/);
 });
 
 test("MyMemory では言い換えをONにできず、同期で来たONは外す操作だけ許可する", () => {
@@ -279,8 +277,8 @@ test("クイック翻訳は保存待ちの入力を変更すると旧送信を�
 
 test("popup は文言の置換を共通モジュールへ任せ、共有部品が参照する文書言語は変えず、翻訳元の自動判定も UI 言語で出す", () => {
   const popup = fs.readFileSync(path.join(__dirname, "../src/popup/popup.js"), "utf8");
-  const i18n = popup.slice(popup.indexOf("  function applyI18n()"), popup.indexOf("  // ---- タブ ----"));
-  const langs = popup.slice(popup.indexOf("  function option(value, label)"), popup.indexOf("  // ---- 翻訳タブ: サービス一覧 ----"));
+  const i18n = sourceBetween(popup, "  function applyI18n()", "  // ---- タブ ----");
+  const langs = sourceBetween(popup, "  function option(value, label)", "  // ---- 翻訳タブ: サービス一覧 ----");
   const messages = { langSourceAuto: "Detect language" };
   const calls = [];
   const document = {
@@ -652,4 +650,99 @@ test("設定保存失敗時は変更した操作子だけを保存値へ戻す",
   assert.equal(controls["key-openai"].value, "unsaved");
   assert.equal(controls["auto-translate-blacklist"].value, "unsaved");
   assert.equal(h.directionUpdates, 1);
+});
+
+test("APIタブ・クイック翻訳タブの保存失敗は、そのタブ内に出し、翻訳タブの#statusへ出さない", async () => {
+  const h = startupHarness();
+  const api = h.element("api-save-state"), quick = h.element("quick-save-state");
+  const settings = SettingsSchema.normalize({});
+  // 応答 ok:false (SW の settings_save_failed)
+  let saved = h.api.save({ provider: "xai" });
+  h.requests[0].callback({ ok: false, error: "settings_save_failed", settings });
+  assert.equal(await saved, false);
+  assert.equal(api.textContent, "settingsSaveFailed");
+  assert.equal(api.classList.contains("is-error"), true);
+  // sendMessage の lastError (応答なし)
+  h.chrome.runtime.lastError = { message: "The message port closed" };
+  saved = h.api.save({ quickTargetLang: "fr" });
+  h.requests[1].callback(undefined);
+  assert.equal(await saved, false);
+  h.chrome.runtime.lastError = null;
+  assert.equal(quick.textContent, "settingsSaveFailed");
+  assert.equal(quick.classList.contains("is-error"), true);
+  // lastError なしで応答が undefined
+  saved = h.api.save({ reasoningEfforts: { openai: { "gpt-5": "low" } } });
+  h.requests[2].callback(undefined);
+  assert.equal(await saved, false);
+  assert.equal(api.classList.contains("is-error"), true);
+  // 別タブの失敗は互いに消さず、同じタブの後続の成功だけが自分の失敗を消す
+  saved = h.api.save({ provider: "xai" });
+  h.requests[3].callback({ ok: true, settings });
+  assert.equal(await saved, true);
+  assert.equal(api.textContent, "");
+  assert.equal(api.classList.contains("is-error"), false);
+  assert.equal(quick.textContent, "settingsSaveFailed");
+  assert.deepEqual(h.statuses, []);
+});
+
+test("翻訳タブの設定の保存失敗は#statusに出し、後続の保存成功は自分の失敗文言だけを消す", async () => {
+  const h = startupHarness();
+  const status = h.element("status");
+  const settings = SettingsSchema.normalize({});
+  let saved = h.api.save({ showFab: true });
+  h.requests[0].callback({ ok: false, settings });
+  await saved;
+  assert.equal(status.textContent, "settingsSaveFailed");
+  saved = h.api.save({ showFab: true });
+  h.requests[1].callback({ ok: true, settings });
+  await saved;
+  assert.equal(status.textContent, "");
+  status.textContent = "statusDone"; // 翻訳の結果表示は保存成功で消さない
+  saved = h.api.save({ selectionMode: "inline" });
+  h.requests[2].callback({ ok: true, settings });
+  await saved;
+  assert.equal(status.textContent, "statusDone");
+  assert.equal(h.element("api-save-state").textContent, "");
+});
+
+test("キー保存の成功は支援技術へ「保存済み」を伝え、直後の失敗表示は自動で消さない", async () => {
+  const h = startupHarness();
+  h.api.bindKeyAutosave();
+  const api = h.element("api-save-state"), input = h.element("key-openai");
+  input.value = "sk-new";
+  input.listeners.input();
+  input.listeners.blur();
+  h.requests[0].callback({ ok: true, settings: SettingsSchema.normalize({ apiKeys: { openai: "sk-new" } }) });
+  assert.equal(api.textContent, "optSaved");
+  assert.equal(api.classList.contains("is-error"), false);
+  h.runTimers();
+  assert.equal(api.textContent, "");
+  // 「保存済み」の自動消去が待っている間に別の保存が失敗しても、失敗表示は残る
+  input.value = "sk-ok";
+  input.listeners.input();
+  input.listeners.blur();
+  h.requests[1].callback({ ok: true, settings: SettingsSchema.normalize({ apiKeys: { openai: "sk-ok" } }) });
+  input.value = "sk-bad";
+  input.listeners.input();
+  input.listeners.blur();
+  h.requests[2].callback({ ok: false, settings: SettingsSchema.normalize({ apiKeys: { openai: "sk-ok" } }) });
+  h.runTimers();
+  assert.equal(api.textContent, "settingsSaveFailed");
+  assert.equal(api.classList.contains("is-error"), true);
+  assert.equal(input.value, "sk-bad");
+});
+
+test("起動GET_STATEはlastErrorを読み、応答があっても失敗として採用せず再試行する", async () => {
+  const h = startupHarness();
+  let reads = 0;
+  Object.defineProperty(h.chrome.runtime, "lastError", { configurable: true, get() { reads++; return { message: "no receiver" }; } });
+  h.api.start();
+  await Promise.resolve();
+  h.requests[0].callback({ ok: true, settings: SettingsSchema.normalize({ targetLang: "en" }) });
+  await Promise.resolve();
+  assert.ok(reads > 0, "lastError を読む");
+  assert.equal(h.state.settings.targetLang, "ja");
+  h.runTimers();
+  await Promise.resolve();
+  assert.equal(h.requests.length, 2);
 });

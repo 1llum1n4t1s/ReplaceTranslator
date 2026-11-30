@@ -263,6 +263,6 @@
     return typeof key === "string" && (key.startsWith(PREFIX) || key.startsWith(V2_PREFIX));
   }
 
-  globalThis.SettingsSync = Object.freeze({ PREFIX, V2_PREFIX, STATE_KEY, STATUS_KEY, ALARM, KEYS, V2_KEYS, LEGACY_KEYS,
-    snapshot, equal, fresh, restore, recordChanges, join, project, pack, checkQuota, isSyncKey });
+  globalThis.SettingsSync = Object.freeze({ STATE_KEY, STATUS_KEY, ALARM, KEYS, V2_KEYS, LEGACY_KEYS,
+    equal, fresh, restore, recordChanges, join, project, pack, checkQuota, isSyncKey });
 })();
