@@ -27,7 +27,7 @@ popup / FAB / 右クリック → background(SW)（API キー保管・代理 fet
 - popup の API キー欄・設定保存を変える前に [docs/agents/api-key-autosave.md](docs/agents/api-key-autosave.md) を読む
 - popup のフォントを変える前に [docs/agents/popup-font.md](docs/agents/popup-font.md) を読む
 - manifest の background・Firefox ビルドを変える前に [docs/agents/firefox-build.md](docs/agents/firefox-build.md) を読む
-- バージョン・タグ・CI 配信・AMO/CWS を触る前に [docs/agents/release-process.md](docs/agents/release-process.md) を読む（版の更新はゆろさんの明示指示があるときだけ）
+- バージョン・タグ・CI 配信・AMO/CWS を触る前に [docs/agents/release-process.md](docs/agents/release-process.md)（CWS 申請は [docs/agents/cws-publish.md](docs/agents/cws-publish.md)）を読む（版の更新はゆろさんの明示指示があるときだけ）
 - ストア掲載画像を作る前に [docs/agents/store-assets.md](docs/agents/store-assets.md) を読む
 - 依存・lock・overrides・`sync:support` を変える前に [docs/agents/dependency-security.md](docs/agents/dependency-security.md) を読む
 - Chrome を起動するスクリプトを足す前に [docs/agents/chrome-launch-seed.md](docs/agents/chrome-launch-seed.md) を読む（user-data-dir へのシード必須）
