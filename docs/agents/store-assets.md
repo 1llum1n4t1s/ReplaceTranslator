@@ -5,6 +5,6 @@
 - 出力: `webstore/images/<locale>/screenshot-01..05.png` と `webstore/images/tile-small.png`・`tile-marquee.png`（ロケール共通）。
 - puppeteer は `webstore/` の Git 除外済み package に隔離する（vitrina もここから解決する）。本体の devDependencies へ追加しない。
 - 生成: `bun run --cwd webstore deps` の後、`bun run generate-screenshots`（= `bun webstore/vitrina/vitrina.mjs generate`。作業物の既定は `%TEMP%\vitrina-ReplaceTranslator`、Windows は release プロファイル）。検証は `bun webstore/vitrina/vitrina.mjs verify`。popup の見た目を変えたら再生成する。
-- 隔離側も Bun 1.4.4、公開後24時間待機、puppeteer のみ trustedDependencies を維持する。
-- 新規環境: `webstore/package.json` に `private: true`、`packageManager: "bun@1.4.4"`、`dependencies: { "puppeteer": "25.17.0" }`、`trustedDependencies: ["puppeteer"]`、`scripts: { "deps": "bun ../scripts/Install-Dependencies.mjs", "deps:resolve": "bun install" }` を置く。`webstore/bunfig.toml` の `[install]` に `minimumReleaseAge = 86400`、`[run]` に `bun = true` を指定し、`bun run --cwd webstore deps:resolve` で隔離 lock を作る。以後は frozen install を使う。これらはローカル専用で、強制 Git 追加しない。
+- 隔離側も Bun 1.4.5、公開後24時間待機、puppeteer のみ trustedDependencies を維持する。
+- 新規環境: `webstore/package.json` に `private: true`、`packageManager: "bun@1.4.5"`、`dependencies: { "puppeteer": "25.17.0" }`、`trustedDependencies: ["puppeteer"]`、`scripts: { "deps": "bun ../scripts/Install-Dependencies.mjs", "deps:resolve": "bun install" }` を置く。`webstore/bunfig.toml` の `[install]` に `minimumReleaseAge = 86400`、`[run]` に `bun = true` を指定し、`bun run --cwd webstore deps:resolve` で隔離 lock を作る。以後は frozen install を使う。これらはローカル専用で、強制 Git 追加しない。
 - Chrome を起動する処理を足すときは [chrome-launch-seed.md](chrome-launch-seed.md) に従う。
