@@ -914,7 +914,7 @@
           if (--depth === 0) { cursor++; break; }
         }
       }
-      if (depth !== 0 || quoted) break;
+      if (depth !== 0) break; // 文字列が閉じていなければ depth も 0 に戻らないため、これだけで打ち切りを判定できる
       try { rows.push(JSON.parse(text.slice(start, cursor))); } catch (_e) { break; }
       while (cursor < text.length && /\s/.test(text[cursor])) cursor++;
       if (text[cursor] !== ",") break;
