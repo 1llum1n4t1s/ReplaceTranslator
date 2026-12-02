@@ -1,7 +1,7 @@
 "use strict";
 
-const test = require("node:test");
-const assert = require("node:assert");
+const { describe, it } = require("node:test");
+const assert = require("node:assert/strict");
 const g = require("./_load-actions.js");
 
 const { StreamParse } = g;
@@ -13,112 +13,182 @@ const run = (chunks) => {
   for (const c of chunks) out.push(...ex.feed(c));
   return { out, done: ex.done() };
 };
+const body = (elements) => '{"translations":[' + elements + "]}";
 
-test("単一チャンクの完全 JSON から全要素を抽出し done になる", () => {
-  const r = run(['{"translations":["こんにちは","世界"]}']);
-  assert.deepEqual(r.out, ["こんにちは", "世界"]);
-  assert.equal(r.done, true);
+// 対象は createTranslationsExtractor.feed（cccc max 37）と createSseDataReader.feed（max 6）。
+// unescapeChar（max 1）と done（max 0）は単独のテストを書かず、feed 経由で確かめる。
+describe("createTranslationsExtractor", () => {
+  describe("a complete body in one chunk", () => {
+    it("two elements", () => {
+      assert.deepEqual(run([body('"こんにちは","世界"')]), { out: ["こんにちは", "世界"], done: true });
+    });
+
+    it("an empty array", () => {
+      assert.deepEqual(run([body("")]), { out: [], done: true });
+    });
+
+    it("a body with whitespace between elements", () => {
+      assert.deepEqual(run(['{"translations": [ "a" ,\n "b" ]}']), { out: ["a", "b"], done: true });
+    });
+
+    it("a code fence and preamble before the array", () => {
+      assert.deepEqual(run(['```json\n' + body('"x","y"') + "\n```"]).out, ["x", "y"]);
+    });
+
+    it("brackets and commas inside a string", () => {
+      assert.deepEqual(run([body('"a[1],b]","ok"')]), { out: ["a[1],b]", "ok"], done: true });
+    });
+
+    it("no array at all", () => {
+      assert.deepEqual(run(['{"translations":null}']), { out: [], done: false });
+    });
+  });
+
+  describe("input that is not a string", () => {
+    it("null and undefined chunks", () => {
+      const ex = StreamParse.createTranslationsExtractor();
+      assert.deepEqual([ex.feed(null), ex.feed(undefined)], [[], []]);
+    });
+
+    it("a number chunk is read as its text", () => {
+      const ex = StreamParse.createTranslationsExtractor();
+      assert.deepEqual([ex.feed('["a"'), ex.feed(7)], [["a"], []]);
+    });
+  });
+
+  describe("escapes", () => {
+    it("quote, backslash, newline, tab and slash", () => {
+      assert.deepEqual(run([body('"a\\"b","c\\\\d","e\\nf","f\\tg","g\\/h"')]).out,
+        ['a"b', "c\\d", "e\nf", "f\tg", "g/h"]);
+    });
+
+    it("carriage return, backspace and form feed", () => {
+      assert.deepEqual(run([body('"a\\rb","c\\bd","e\\ff"')]).out, ["a\rb", "c\bd", "e\ff"]);
+    });
+
+    it("an unknown escape keeps the character", () => {
+      assert.deepEqual(run([body('"a\\qb"')]).out, ["aqb"]);
+    });
+
+    it("a backslash split from the escaped character", () => {
+      assert.deepEqual(run(['["a\\', 'nb"]']).out, ["a\nb"]);
+    });
+  });
+
+  describe("unicode escapes", () => {
+    it("a four digit escape", () => {
+      assert.deepEqual(run([body('"\\u3042"')]).out, ["あ"]);
+    });
+
+    it("an escape whose four digits are split across chunks", () => {
+      assert.deepEqual(run(['{"translations":["\\u30', '42"]}']).out, ["あ"]);
+    });
+
+    it("an escape with non hex digits becomes NUL", () => {
+      assert.deepEqual(run([body('"\\uzzzz"')]).out, ["\0"]);
+    });
+
+    it("an escape with a partial hex prefix keeps the parsed prefix", () => {
+      assert.deepEqual(run([body('"\\u12zz"')]).out, ["\u0012"]);
+    });
+  });
+
+  describe("streaming", () => {
+    it("emits elements as they close and withholds the open one", () => {
+      const ex = StreamParse.createTranslationsExtractor();
+      assert.deepEqual([ex.feed('{"translations":["first"'), ex.feed(',"sec'), ex.feed('ond"]')],
+        [["first"], [], ["second"]]);
+    });
+
+    it("done is false until the closing bracket arrives", () => {
+      const ex = StreamParse.createTranslationsExtractor();
+      ex.feed('{"translations":["a"');
+      assert.equal(ex.done(), false);
+    });
+
+    it("done turns true at the closing bracket", () => {
+      const ex = StreamParse.createTranslationsExtractor();
+      ex.feed('{"translations":["a"]');
+      assert.equal(ex.done(), true);
+    });
+
+    it("one character at a time", () => {
+      const out = run([...body('"あいうえお","次","猫犬鳥"')]);
+      assert.deepEqual(out, { out: ["あいうえお", "次", "猫犬鳥"], done: true });
+    });
+
+    it("extra chunks after the end are ignored", () => {
+      const ex = StreamParse.createTranslationsExtractor();
+      ex.feed(body('"a"'));
+      assert.deepEqual(ex.feed('garbage"x"'), []);
+    });
+  });
+
+  // 要素が文字列でない崩れた応答では、キー名や後続要素を訳文として返すと添字がずれる。
+  // 崩れを検出したらそれ以降は何も返さない（それまでに確定した要素の添字は正しい）。
+  describe("a body whose element is not a string", () => {
+    it("objects from the first element", () => {
+      assert.deepEqual(run([body('{"translation":"こんにちは"},{"translation":"世界"}')]), { out: [], done: false });
+    });
+
+    it("a number first", () => {
+      assert.deepEqual(run([body('1,"b"')]).out, []);
+    });
+
+    it("an object after a good element", () => {
+      assert.deepEqual(run([body('"a",{"x":"b"},"c"')]).out, ["a"]);
+    });
+
+    it("null after a good element, fed one character at a time", () => {
+      assert.deepEqual(run([...body('"a",null,"c"')]).out, ["a"]);
+    });
+
+    it("later chunks stay silent after the break", () => {
+      const ex = StreamParse.createTranslationsExtractor();
+      ex.feed('["a", 1');
+      assert.deepEqual([ex.feed(',"b"]'), ex.done()], [[], false]);
+    });
+  });
 });
 
-test("要素は確定した順に逐次返る (まだ閉じていない要素は返さない)", () => {
-  const ex = StreamParse.createTranslationsExtractor();
-  assert.deepEqual(ex.feed('{"translations":["first"'), ["first"]); // first だけ確定
-  assert.deepEqual(ex.feed(',"sec'), []);                           // 第2要素は未確定
-  assert.deepEqual(ex.feed('ond"]'), ["second"]);                   // 確定
-  assert.equal(ex.done(), true);
-});
+describe("createSseDataReader", () => {
+  const sseRun = (chunks) => {
+    const r = StreamParse.createSseDataReader();
+    const out = [];
+    for (const c of chunks) out.push(...r.feed(c));
+    return out;
+  };
 
-test("コードフェンス/前置きは最初の '[' まで読み飛ばす", () => {
-  const r = run(['```json\n{"translations":["x","y"]}\n```']);
-  assert.deepEqual(r.out, ["x", "y"]);
-});
+  it("data payloads only, dropping other lines, empty payloads and [DONE]", () => {
+    const out = sseRun(['event: x\ndata: {"a":1}\n\n: comment\ndata:{"b":2}\n\ndata: [DONE]\n\ndata:\n']);
+    assert.deepEqual(out, ['{"a":1}', '{"b":2}']);
+  });
 
-test("エスケープ (\\\" \\\\ \\n \\t \\/) を正しく復元する", () => {
-  const r = run(['{"translations":["a\\"b","c\\\\d","e\\nf","f\\tg","g\\/h"]}']);
-  assert.deepEqual(r.out, ['a"b', "c\\d", "e\nf", "f\tg", "g/h"]);
-});
+  it("an empty chunk", () => {
+    assert.deepEqual(sseRun([""]), []);
+  });
 
-test("\\uXXXX を復元し、4桁が分割されても結合する", () => {
-  // あ = "あ"。"\u30" と "42" に分割
-  const ex = StreamParse.createTranslationsExtractor();
-  const out = [];
-  out.push(...ex.feed('{"translations":["\\u30'));
-  out.push(...ex.feed('42"]}'));
-  assert.deepEqual(out, ["あ"]);
-});
+  it("two data lines in one chunk", () => {
+    assert.deepEqual(sseRun(["data: a\ndata: b\n"]), ["a", "b"]);
+  });
 
-test("文字列内の [ ] , は区切りと誤認しない", () => {
-  const r = run(['{"translations":["a[1],b]","ok"]}']);
-  assert.deepEqual(r.out, ["a[1],b]", "ok"]);
-  assert.equal(r.done, true);
-});
+  it("the same result wherever a line is split", () => {
+    const full = 'data: {"a":"あ"}\n\ndata: {"b":2}\n\ndata: [DONE]\n\n';
+    const splits = Array.from({ length: full.length + 1 }, (_, i) => sseRun([full.slice(0, i), full.slice(i)]));
+    assert.deepEqual(splits, splits.map(() => ['{"a":"あ"}', '{"b":2}']));
+  });
 
-test("空配列は要素ゼロで done", () => {
-  const r = run(['{"translations":[]}']);
-  assert.deepEqual(r.out, []);
-  assert.equal(r.done, true);
-});
+  it("CRLF line endings", () => {
+    assert.deepEqual(sseRun(['data: {"a":1}\r\n\r\n']), ['{"a":1}']);
+  });
 
-test("done 後の余分なチャンクは無視する", () => {
-  const ex = StreamParse.createTranslationsExtractor();
-  ex.feed('{"translations":["a"]}');
-  assert.equal(ex.done(), true);
-  assert.deepEqual(ex.feed('garbage"x"'), []); // 終端後は何も拾わない
-});
+  it("an unfinished line is carried over to the next chunk", () => {
+    const r = StreamParse.createSseDataReader();
+    assert.deepEqual([r.feed('data: {"b"'), r.feed(":2}\r\n")], [[], ['{"b":2}']]);
+  });
 
-// 要素が文字列でない崩れた応答では、キー名や後続要素を訳文として返すと添字がずれる。早出しの訳文は
-// applyOne で translatedNodes に登録され、完全パース失敗 (incomplete) 後の requeue でも直されないため、
-// 崩れを検出したらそれ以降は何も返さない (それまでに確定した要素の添字は正しい)。
-test("要素が文字列でない崩れた応答では、崩れ以降を返さず添字のずれた部分訳を出さない", () => {
-  const objects = run(['{"translations":[{"translation":"こんにちは"},{"translation":"世界"}]}']);
-  assert.deepEqual(objects.out, []);
-  assert.equal(objects.done, false);
-  const numberFirst = run(['{"translations":[1,"b"]}']);
-  assert.deepEqual(numberFirst.out, []);
-  // 崩れより前に確定した要素は正しい添字なので返す。
-  const mixed = run(['{"translations":["a",{"x":"b"},"c"]}']);
-  assert.deepEqual(mixed.out, ["a"]);
-  // 1 文字ずつ届いても同じ (崩れの検出はチャンク境界に依存しない)。
-  const ex = StreamParse.createTranslationsExtractor();
-  const out = [];
-  for (const ch of '{"translations":["a",null,"c"]}') out.push(...ex.feed(ch));
-  assert.deepEqual(out, ["a"]);
-});
-
-// 旧「文字列の途中で分割されても結合して確定する」はこのテストに統合した。複数文字の要素を
-// 1 文字ずつ feed するので、文字列の途中で分割されるあらゆる位置での結合をまとめて検証できる。
-test("1 文字ずつ feed しても全要素を復元する (文字列途中の分割を含む極端な分割耐性)", () => {
-  const full = '{"translations":["あいうえお","次","猫犬鳥"]}';
-  const ex = StreamParse.createTranslationsExtractor();
-  const out = [];
-  for (const ch of full) out.push(...ex.feed(ch));
-  assert.deepEqual(out, ["あいうえお", "次", "猫犬鳥"]);
-  assert.equal(ex.done(), true);
-});
-
-// ---- createSseDataReader ----
-const sseRun = (chunks) => {
-  const r = StreamParse.createSseDataReader();
-  const out = [];
-  for (const c of chunks) out.push(...r.feed(c));
-  return out;
-};
-
-test("SSE: data 行の payload だけを返し、空行・[DONE]・data 以外の行は捨てる", () => {
-  const out = sseRun(['event: x\ndata: {"a":1}\n\n: comment\ndata:{"b":2}\n\ndata: [DONE]\n\ndata:\n']);
-  assert.deepEqual(out, ['{"a":1}', '{"b":2}']);
-});
-
-test("SSE: チャンク境界で行が割れても同じ結果になる", () => {
-  const full = 'data: {"a":"あ"}\n\ndata: {"b":2}\n\ndata: [DONE]\n\n';
-  const whole = sseRun([full]);
-  for (let i = 0; i <= full.length; i++) assert.deepEqual(sseRun([full.slice(0, i), full.slice(i)]), whole);
-  assert.deepEqual(whole, ['{"a":"あ"}', '{"b":2}']);
-});
-
-test("SSE: CRLF は行の trim で吸収し、末尾の未完了行は返さず持ち越す", () => {
-  const r = StreamParse.createSseDataReader();
-  assert.deepEqual(r.feed('data: {"a":1}\r\n\r\ndata: {"b"'), ['{"a":1}']);
-  assert.deepEqual(r.feed(':2}\r\n'), ['{"b":2}']);
-  assert.deepEqual(r.feed("data: tail"), []); // 改行が無い行は flush しない
+  it("an unfinished trailing line is never flushed", () => {
+    const r = StreamParse.createSseDataReader();
+    assert.deepEqual(r.feed("data: tail"), []);
+  });
 });

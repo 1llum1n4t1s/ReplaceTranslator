@@ -307,7 +307,9 @@
   const FAB_OPACITY_MIN = 0.2;
   const FAB_OPACITY_MAX = 1;
   function clampFabOpacity(v) {
-    const n = Number(v);
+    // null・空文字は Number() で 0 になり最小値へ丸まってしまうため、未設定として扱う
+    const blank = v === null || (typeof v === "string" && v.trim() === "");
+    const n = blank ? NaN : Number(v);
     if (!Number.isFinite(n)) return DEFAULT_SETTINGS.fabOpacity; // 未設定 / 非数値は既定 (1) に倒す
     return Math.min(FAB_OPACITY_MAX, Math.max(FAB_OPACITY_MIN, n));
   }

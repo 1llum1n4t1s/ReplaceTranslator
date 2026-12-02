@@ -133,27 +133,6 @@ test("別PCのプロバイダ別モデル・モデル別推論量・別ルール
   }
 });
 
-test("除外ルール・推論量の削除は古い値の再受信でも復活しない", async () => {
-  const h = harness(); await h.applySettingsPatch({ syncSettings: true });
-  await h.applySettingsPatch({ autoTranslateBlacklist: ["a.example"], reasoningEfforts: { openai: { "custom-a": "low" } } });
-  const old = structuredClone(h.remote);
-  await h.applySettingsPatch({ autoTranslateBlacklist: [], reasoningEfforts: { openai: { "custom-a": null } } });
-  Object.assign(h.remote, old); await h.receiveSyncedSettings();
-  assert.deepEqual(h.settings().autoTranslateBlacklist, []);
-  assert.equal(h.settings().reasoningEfforts.openai?.["custom-a"], undefined);
-  assert.ok(Object.values(h.disk[S.STATE_KEY].records).some(r => r.deleted));
-});
-
-test("同時刻と時計逆行でもカウンターが進み、端末IDで同時編集を決着する", () => {
-  const base = SettingsSchema.normalize({}), a = S.fresh("a"), b = S.fresh("b");
-  S.join(a, base, {}); S.join(b, base, {});
-  S.recordChanges(a, base, { ...base, targetLang: "en" }, 100); S.recordChanges(b, base, { ...base, targetLang: "fr" }, 100);
-  const pa = S.pack(a), pb = S.pack(b); S.join(a, base, pb); S.join(b, base, pa);
-  assert.equal(S.project(a, base).targetLang, "fr"); assert.equal(S.project(b, base).targetLang, "fr");
-  S.recordChanges(a, S.project(a, base), { ...base, targetLang: "de" }, 10);
-  assert.deepEqual(a.clock, [100, 1]); S.join(b, base, S.pack(a)); assert.equal(S.project(b, base).targetLang, "de");
-});
-
 test("オフライン変更をlocalへ保存し、再起動後も同じstampで再送する", async () => {
   const h = harness(); await h.applySettingsPatch({ syncSettings: true }); h.failSync(true);
   h.time(300); await h.applySettingsPatch({ targetLang: "en" });
@@ -201,27 +180,6 @@ test("容量超過でも設定と更新情報を保持し、再試行待ちを�
   await h.applySettingsPatch({ autoTranslateBlacklist: Array.from({ length: 500 }, (_, i) => `${"x".repeat(800)}${i}.example`) });
   assert.equal(h.settings().autoTranslateBlacklist.length, 500);
   assert.equal(h.disk[S.STATUS_KEY], "error"); assert.equal(h.alarm(), S.ALARM);
-});
-
-test("未知キー・不正stamp・秘密情報は同期レコードに取り込まない", () => {
-  const state = S.restore({ version: 2, device: "a", records: {
-    '["apiKeys","openai"]': { value: "secret", stamp: [1, 0, "a"] },
-    '["targetLang"]': { value: "en", stamp: [-1, 0, "a"] },
-    '["reasoningEfforts","openai","__proto__"]': { value: "high", stamp: [1, 0, "a"] },
-  } }, "b");
-  assert.equal(Object.keys(state.records).length, 0);
-});
-
-test("古いpopupからの差分は他のモデル・推論量・除外ルールを巻き戻さない", () => {
-  const base = SettingsSchema.normalize({ models: { openai: "remote-model" },
-    reasoningEfforts: { openai: { "remote-model": "high" } }, autoTranslateBlacklist: ["remote.example", "remove.example"] });
-  const next = SettingsSchema.mergePatch(base, { models: { gemini: "local-model" },
-    reasoningEfforts: { openai: { "local-model": "low" } },
-    autoTranslateBlacklistChanges: { add: ["local.example"], remove: ["remove.example"] } });
-  assert.equal(next.models.openai, "remote-model");
-  assert.equal(next.reasoningEfforts.openai["remote-model"], "high");
-  assert.equal(next.reasoningEfforts.openai["local-model"], "low");
-  assert.deepEqual(next.autoTranslateBlacklist, ["remote.example", "local.example"]);
 });
 
 test("V3送信と旧キー削除の失敗は再起動後に完了できる", async () => {

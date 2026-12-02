@@ -2,7 +2,6 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { ProviderApi } = require("./_load-actions");
 const workerHarness = require("./_worker-harness");
 
 const visionProviders = ["openai", "anthropic", "gemini", "openrouter", "groq"];
@@ -17,44 +16,8 @@ const envelope = (provider, content, truncated = false) => {
     usage: { prompt_tokens: 10, completion_tokens: 20 } };
 };
 
-test("画像応答: 全visionプロバイダで正常な空配列・不正応答・打ち切りを区別する", () => {
-  for (const provider of visionProviders) {
-    const parse = (content, truncated) => ProviderApi.parseImageResult(provider, envelope(provider, content, truncated));
-    assert.deepEqual(parse('{"blocks":[]}'), { ok: true, blocks: [] }, provider);
-    assert.deepEqual(parse("```json\n[]\n```"), { ok: true, blocks: [] }, provider);
-    for (const invalid of ["not-json", "{}", '{"blocks":null}', '{"blocks":[{"translation":"hi"}]}',
-      '{"blocks":[{"translation":{},"box":{"x":0,"y":0,"w":1,"h":1}}]}']) {
-      assert.deepEqual(parse(invalid), { ok: false, error: "parse" }, `${provider}: ${invalid}`);
-    }
-    for (const unfinished of ['{"blocks":[', '{"blocks":[]}', '{"blocks":[{"translation":"hi"}']) {
-      assert.deepEqual(parse(unfinished, true), { ok: false, error: "output_truncated" }, provider);
-    }
-    const row = rowFor(provider), complete = JSON.stringify({ blocks: [row] });
-    assert.equal(parse(complete).blocks.length, 1, provider);
-    assert.equal(parse(complete, true).partial, true, provider);
-    const partial = parse(`{"blocks":[${JSON.stringify(row)},{"translation":"unfinished`, true);
-    assert.equal(partial.partial, true, provider);
-    assert.deepEqual(partial.blocks, parse(complete).blocks, provider);
-    assert.deepEqual(parse(`{"blocks":[${JSON.stringify(row)},{"translation":"unfinished`),
-      { ok: false, error: "parse" }, provider);
-  }
-});
-
-test("画像応答: 打ち切り救済は文字列中の括弧・引用符とネストを区別し、未完の要素を捨てる", () => {
-  const row = { ...block, translation: '訳文: \\"quoted\\" } ] { \\ 日本語', extra: { values: [1, { text: "}" }] } };
-  const result = ProviderApi.parseImageResult("openai", envelope("openai",
-    `\`\`\`json\n[${JSON.stringify(row)}, {"translation":"末尾`, true));
-  assert.equal(result.partial, true);
-  assert.equal(result.blocks.length, 1);
-  assert.equal(result.blocks[0].translation, row.translation);
-  for (const invalid of ['{"translation":"x","box":{"x":0,"y":0,"w":1,"h":1}}',
-    '{"blocks":[{"box":{"x":0,"y":0,"w":1,"h":1},"translation":"unfinished',
-    '[{"translation":"x","box":{"x":"0","y":0,"w":1,"h":1}},']) {
-    assert.deepEqual(ProviderApi.parseImageResult("openai", envelope("openai", invalid, true)),
-      { ok: false, error: "output_truncated" });
-  }
-});
-
+// 画像応答の解析 (parseImageResult) の各ケースは providers.test.js の ProviderApi.parseImageResult が受け持つ。
+// ここは実 SW が解析結果をどう扱うか (再送しない・利用量・アニメ判定) だけを見る。
 const gif = Buffer.from("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", "base64");
 const loop = Buffer.from([0x21, 0xff, 11, ...Buffer.from("NETSCAPE2.0"), 3, 1, 0, 0, 0]);
 const imageUrl = "https://images.example.com/text.gif";

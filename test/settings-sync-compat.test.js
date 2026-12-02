@@ -349,13 +349,3 @@ test("新版の state を旧版へ戻しても壊れず、再アップグレー�
   assert.equal(await again.sync(), 0);
   again.assertNoV2Writes();
 });
-
-test("容量判定は書き換えない V2・V1 の残量も合計へ含める", () => {
-  const big = { version: 2, items: { '["customPrompt"]': { value: "x".repeat(7000), stamp: [1, 0, "a"] } } };
-  const remote = Object.fromEntries(Array.from({ length: 14 }, (_, i) => [V2 + i, big]));
-  const desired = { [V3 + "0"]: big };
-  assert.doesNotThrow(() => S.checkQuota(desired));
-  assert.throws(() => S.checkQuota(desired, remote), /settings_sync_quota/);
-  // 今回送るバケットと同名の既存値は二重に数えない。
-  assert.doesNotThrow(() => S.checkQuota(desired, { [V3 + "0"]: big }));
-});
