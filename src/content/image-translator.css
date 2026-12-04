@@ -1,24 +1,36 @@
 /* 画像内テキスト翻訳 (オプション)。拡張リソースとして注入されページ CSP に依存しない。 */
 
+/* 配色 (生成り×墨×朱)。FAB・選択バブルと同じ考え方で変数化し、ダークモードで切り替える。 */
+.__rt-img-btn,
+.__rt-img-block {
+  --rt-accent: #d8462b;
+  --rt-accent-ink: #fdf6ec;
+  --rt-ink: #2b3340;
+  --rt-ink-on: #fdf6ec;
+  --rt-block-bg: rgba(20, 28, 38, .84);
+  --rt-shadow: 0 2px 10px -2px rgba(43, 51, 64, .18);
+}
+
 .__rt-img-btn {
   position: fixed;
   z-index: 2147483640;
   width: 28px;
   height: 28px;
-  border-radius: 7px;
+  border-radius: 8px;
   border: none;
   padding: 0;
-  background: #d8462b;
-  color: #fdf6ec;
+  background: var(--rt-accent);
+  color: var(--rt-accent-ink);
   font: 700 14px/28px "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Segoe UI", system-ui, sans-serif;
   text-align: center;
   cursor: pointer;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .32);
+  box-shadow: var(--rt-shadow);
   display: none;
+  transition: filter .12s cubic-bezier(.32, .72, 0, 1);
 }
 .__rt-img-btn:hover { filter: brightness(1.08); }
 /* 翻訳済み画像のボタンは「原」(元に戻す) 表示。墨色にして「訳」ボタンと区別する */
-.__rt-img-btn.__rt-img-btn-on { background: #2b3645; }
+.__rt-img-btn.__rt-img-btn-on { background: var(--rt-ink); color: var(--rt-ink-on); }
 
 /* display / width / height は ensureWrap が元画像の表示ボックスに合わせて inline 指定する (拡大防止) */
 .__rt-img-wrap { position: relative; }
@@ -37,14 +49,14 @@
 .__rt-img-block {
   position: absolute;
   box-sizing: border-box;
-  background: rgba(20, 28, 38, .84);
+  background: var(--rt-block-bg);
   color: #fff;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-weight: 500;
   line-height: 1.15;
   font-size: 12px; /* JS が box の高さに応じて上書きする (フォールバック値) */
-  padding: 1px 4px;
-  border-radius: 3px;
+  padding: 0 4px;
+  border-radius: 4px;
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -58,4 +70,21 @@
   /* host ページが white-space:nowrap (カルーセル/ツールバー等) でもオーバーレイは独立して折り返す */
   white-space: normal;
   overflow-wrap: anywhere;
+}
+
+/* ── ダークモード (朱→ダーク朱、墨→明るい墨。FAB・バブルと同じ値) ── */
+@media (prefers-color-scheme: dark) {
+  .__rt-img-btn,
+  .__rt-img-block {
+    --rt-accent: #f0795f;
+    --rt-accent-ink: #1a1d23;
+    --rt-ink: #3a3f4a;
+    --rt-ink-on: #eef0f4;
+    --rt-block-bg: rgba(14, 16, 20, .88);
+    --rt-shadow: 0 2px 10px -2px rgba(0, 0, 0, .5);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .__rt-img-btn { transition: none; }
 }

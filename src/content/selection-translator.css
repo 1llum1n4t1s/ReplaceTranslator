@@ -23,7 +23,7 @@
   --rail: #d8462b;
   --line: #d0c9ba;
 
-  padding: 10px 13px;
+  padding: 8px 12px;
   background: var(--paper);
   color: var(--ink);
   border: 1px solid var(--line);
@@ -38,9 +38,9 @@
   line-height: 1.55;
   text-align: left;
 
-  animation: rt-sel-fade .12s ease-out;
+  animation: rt-sel-fade .2s cubic-bezier(.32, .72, 0, 1);
 }
-#__rt_sel_bubble * { box-sizing: border-box; }
+#__rt_sel_bubble *{ box-sizing: border-box; }
 
 #__rt_sel_bubble .__rt-sel-body {
   margin: 0;
@@ -56,7 +56,6 @@
 #__rt_sel_bubble.__rt-sel-loading { border-left-color: var(--ink-soft); }
 #__rt_sel_bubble.__rt-sel-loading .__rt-sel-text {
   color: var(--ink-soft);
-  font-style: italic;
 }
 
 /* 失敗 = 左バーと本文を朱に寄せて一目で示す */
@@ -74,21 +73,20 @@
   cursor: pointer;
   font: inherit;
   font-size: 11.5px;
-  color: var(--rail);
-  padding: 3px 10px;
-  border-radius: 3px;
-  border: 1px solid var(--rail);
+  color: var(--ink-soft);
+  padding: 4px 8px;
+  border-radius: 4px;
+  border: 1px solid var(--line);
   background: transparent;
-  transition: background-color .12s ease, color .12s ease;
+  transition: background-color .12s cubic-bezier(.32, .72, 0, 1), color .12s cubic-bezier(.32, .72, 0, 1);
 }
 #__rt_sel_bubble .__rt-sel-copy:hover {
-  background: var(--rail);
-  color: var(--paper);
+  background: var(--line);
+  color: var(--ink);
 }
 #__rt_sel_bubble .__rt-sel-copy.__rt-sel-copied {
-  color: var(--paper);
-  background: var(--rail);
-  border-color: var(--rail);
+  color: var(--ink);
+  background: var(--line);
 }
 
 @keyframes rt-sel-fade {
@@ -120,11 +118,11 @@
   display: block;
   box-sizing: border-box;
   position: relative;
-  margin: 6px 0 10px;
-  padding: 6px 30px 6px 12px;          /* 右は × ボタンぶん空ける */
+  margin: 8px 0;
+  padding: 8px 32px 8px 12px;          /* 右は × ボタンぶん空ける */
   border-left: 3px solid #d8462b;      /* 朱の縦線 (署名色) */
   background: rgba(216, 70, 43, .06);  /* ごく淡い朱の地で原文ブロックと区別 (ライト/ダーク両方で控えめ) */
-  border-radius: 0 3px 3px 0;
+  border-radius: 0 4px 4px 0;
   color: inherit;                      /* 本文と同じ墨色に追従 (ページのテキスト色を継承) */
   font-family: "Yu Gothic UI", "Hiragino Kaku Gothic ProN", "Hiragino Sans",
     "Noto Sans JP", "Segoe UI", system-ui, sans-serif;
@@ -132,14 +130,14 @@
   line-height: 1.6;
   white-space: pre-wrap;               /* 複数段落選択の改行を保つ */
   overflow-wrap: anywhere;             /* 長い URL/連続文字を折り返す (非推奨の word-break:break-word は使わない) */
-  animation: rt-sel-fade .12s ease-out;
+  animation: rt-sel-fade .2s cubic-bezier(.32, .72, 0, 1);
 }
-.__rt-sel-inline * { box-sizing: border-box; }
+.__rt-sel-inline *{ box-sizing: border-box; }
 .__rt-sel-inline .__rt-sel-inline-text { color: inherit; }
 
-/* 翻訳中 = 淡く + イタリック、縦線も淡める */
+/* 翻訳中 = 淡く、縦線も淡める */
 .__rt-sel-inline.__rt-sel-inline-loading { border-left-color: #9aa3b2; }
-.__rt-sel-inline.__rt-sel-inline-loading .__rt-sel-inline-text { opacity: .6; font-style: italic; }
+.__rt-sel-inline.__rt-sel-inline-loading .__rt-sel-inline-text { opacity: .6; }
 
 /* 失敗 = 縦線と本文を朱に寄せて一目で示す */
 .__rt-sel-inline.__rt-sel-inline-error { border-left-color: #d8462b; }
@@ -150,15 +148,16 @@
   all: unset;
   position: absolute;
   top: 4px;
-  right: 6px;
+  right: 4px;
   cursor: pointer;
   font-size: 14px;
   line-height: 1;
   color: #9aa3b2;
-  padding: 2px 4px;
-  border-radius: 3px;
+  padding: 4px;
+  border-radius: 4px;
   opacity: 0;
-  transition: opacity .12s ease, color .12s ease, background-color .12s ease;
+  transition: opacity .12s cubic-bezier(.32, .72, 0, 1), color .12s cubic-bezier(.32, .72, 0, 1),
+    background-color .12s cubic-bezier(.32, .72, 0, 1);
 }
 .__rt-sel-inline:hover .__rt-sel-inline-x,
 .__rt-sel-inline .__rt-sel-inline-x:focus-visible { opacity: 1; }

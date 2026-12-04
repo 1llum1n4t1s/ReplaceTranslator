@@ -17,6 +17,21 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   const state = { settings: SettingsSchema.normalize({}) };
   const msg = ExtUtil.tr; // i18n 取得 (actions.js の共有実装)
 
+  // 線画アイコン (popup.css の .ico: stroke 1.5・16px・currentColor)。innerHTML を使わず createElementNS で組む。
+  const ICON_CHECK = "M3.5 8.5l3 3 6-6.5";
+  const ICON_ARROW_RIGHT = "M2.5 8h11M9.5 4l4 4-4 4";
+  function svgIcon(pathData) {
+    const NS = "http://www.w3.org/2000/svg";
+    const svg = document.createElementNS(NS, "svg");
+    svg.setAttribute("class", "ico");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("aria-hidden", "true");
+    const path = document.createElementNS(NS, "path");
+    path.setAttribute("d", pathData);
+    svg.appendChild(path);
+    return svg;
+  }
+
   // 数値は表示言語で整形する。引数なしの toLocaleString() はブラウザ既定ロケールを使い、popup で選んだ
   // 表示言語とずれる。ui-localizer.js が差し替えた chrome.i18n.getUILanguage() は選択中の表示言語を返す。
   function formatNumber(value) {
@@ -34,8 +49,8 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   function moveInk(tabEl) {
     const ink = document.querySelector(".tab-ink");
     if (!ink || !tabEl) return;
-    ink.style.left = `${tabEl.offsetLeft}px`;
-    ink.style.width = `${tabEl.offsetWidth}px`;
+    // 幅 1px のインクを translateX + scaleX で動かす (left/width の transition はレイアウトを動かすため使わない)
+    ink.style.transform = `translateX(${tabEl.offsetLeft}px) scaleX(${tabEl.offsetWidth})`;
   }
   function switchTab(name) {
     document.querySelectorAll(".tab").forEach((t) => {
@@ -101,8 +116,10 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       if (head) head.setAttribute("aria-checked", selected ? "true" : "false");
 
       if (badge) {
+        badge.removeAttribute("role");
+        badge.removeAttribute("aria-label");
         if (!requiresKey) { badge.className = "pi-badge free"; badge.textContent = msg("badgeFree", "No key"); }
-        else if (hasKey) { badge.className = "pi-badge ok"; badge.textContent = "✓"; }
+        else if (hasKey) { badge.className = "pi-badge ok"; badge.replaceChildren(svgIcon(ICON_CHECK)); badge.setAttribute("role", "img"); badge.setAttribute("aria-label", msg("badgeKeySet", "API key saved")); }
         else { badge.className = "pi-badge warn"; badge.textContent = msg("badgeKeyRequired", "Key"); }
       }
     });
@@ -627,7 +644,9 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   }
   function updateQtDir() {
     const d = $("qt-dir");
-    if (d && state.settings) d.textContent = `${langShort(state.settings.quickSourceLang)} → ${langShort(state.settings.quickTargetLang)}`;
+    if (d && state.settings) {
+      d.replaceChildren(langShort(state.settings.quickSourceLang), svgIcon(ICON_ARROW_RIGHT), langShort(state.settings.quickTargetLang));
+    }
     // 翻訳先の選択肢に auto は無いので、翻訳元が auto の間は入れ替えボタンを無効にし、理由をツールチップで示す。
     const swapBtn = $("qt-swap");
     if (swapBtn && state.settings) {

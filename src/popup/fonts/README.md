@@ -22,6 +22,5 @@ U+2212 を同 glyph へ割り当て、旧版の文字集合を維持している
 
 - `ReplaceTranslatorSansJP-400.woff2`: `48bbd3af8d77fa3153643e976d4ba108f2f5916df3433ad6f7ff243e1073201b`
 - `ReplaceTranslatorSansJP-600.woff2`: `d74348c35c823c367d9afbd344db3d7dde5d2c84eb472a8801401bc65ae8398e`
-- `ReplaceTranslatorSansJP-700.woff2`: `2e974bac023bf55c429ef1a5b375dbc4e78a3472c10fbce7f79f7df5e6842f39`
 
 上流リリース: <https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-sans-jp%403.0.0>

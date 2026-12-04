@@ -26,8 +26,10 @@
   --rest: .72;              /* 格納・非ホバー時の存在感 */
   --fab-alpha: 1;           /* ユーザー設定の不透明度乗数 (popup のスライダー→JS が上書き)。1=既定の見た目 */
 
-  width: 30px;
+  /* 幅は最大(44px)で固定し、格納時は translateX で画面外へ 14px 押し出して 30px だけ見せる (レイアウトを動かさない) */
+  width: 44px;
   height: 32px;
+  transform: translateX(14px);
   border-radius: 3px 0 0 3px; /* 画面端(右)は密着、ページ側(左)だけ角丸 */
   border: 1px solid var(--line);
   border-right: 0;            /* 右は画面端に密着するので線を出さない */
@@ -47,25 +49,25 @@
      top:50%(CSS既定) の FAB に offsetHeight を読んで(強制リフロー)から保存位置の px を設定するため、
      top に transition があると「中央から保存位置へ滑り込む」アニメが毎回発火して目障りになる。
      ドラッグ追従(.__rt-dragging で transform に切替)・リサイズ追従とも top は即時反映が望ましい。 */
-  transition: width .22s ease, opacity .2s ease,
-    background-color .2s ease, color .2s ease, border-color .2s ease;
+  transition: transform .2s cubic-bezier(.32, .72, 0, 1), opacity .2s cubic-bezier(.32, .72, 0, 1),
+    background-color .2s cubic-bezier(.32, .72, 0, 1), color .2s cubic-bezier(.32, .72, 0, 1),
+    border-color .2s cubic-bezier(.32, .72, 0, 1);
 }
 #__rt_fab * { box-sizing: border-box; }
 
-/* ── ホバー/フォーカス = ページ側へせり出す (幅を伸ばすだけ・端は右に固定) ── */
+/* ── ホバー/フォーカス = ページ側へせり出す (translateX を戻すだけ・端は右に固定) ── */
 #__rt_fab:hover:not(.__rt-dragging),
 #__rt_fab:focus-visible {
-  width: 44px;
+  transform: translateX(0);
   opacity: 1;
 }
 #__rt_fab:focus-visible { outline: 2px solid var(--rail); outline-offset: 2px; }
-/* ドラッグ中はわずかに持ち上げる (影は付けない=フラット) */
+/* ドラッグ中は引き出した状態を保つ (拡大・影は付けない=フラット) */
 #__rt_fab.__rt-dragging {
   cursor: grabbing;
   opacity: 1;
-  transform: scale(1.03);
+  transform: translateX(0);
   z-index: 2147483647;
-  transition: transform .15s ease;
 }
 
 /* ── 朱のフラットバー (ページに面した左端)。ベタ・グラデ/影なし ── */
@@ -92,14 +94,20 @@
   cursor: grab;
   user-select: none;
   touch-action: none;
+  /* 格納時に見えている 30px の中央へアイコンを寄せる (44px 幅の中央からのずれ -7px) */
+  transform: translateX(-7px);
+  transition: transform .2s cubic-bezier(.32, .72, 0, 1);
 }
+#__rt_fab:hover .__rt-spine,
+#__rt_fab:focus-visible .__rt-spine,
+#__rt_fab.__rt-dragging .__rt-spine { transform: translateX(0); }
 #__rt_fab.__rt-dragging .__rt-spine { cursor: grabbing; }
 
 /* ── 中央アイコン (文字は描かない。地球儀=翻訳前 / 戻り矢印=翻訳済み) ── */
 /* SVG は stroke=currentColor。spine の color(=--ink) を継承し、出し分けは .__rt-on で行う (影/エンボスなし)。 */
 #__rt_fab .__rt-ico {
-  width: 17px;
-  height: 17px;
+  width: 16px;
+  height: 16px;
   display: block;
   color: var(--ink);
 }
@@ -136,6 +144,7 @@
     --ink: #eef0f4;
     --rail: #f0795f;
     --line: #3a3f4a;
+    --rest: 1;                /* 明るいページ上で半透明だと地が淡く見え、ホバーで色が変わって見えるため */
   }
   #__rt_fab.__rt-on {
     --paper: #f0795f;
@@ -145,6 +154,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  #__rt_fab { transition-duration: .01ms; }
+  #__rt_fab, #__rt_fab .__rt-spine { transition-duration: .01ms; }
   #__rt_fab.__rt-loading::after { animation: none; }
 }

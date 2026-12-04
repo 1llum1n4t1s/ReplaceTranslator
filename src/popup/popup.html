@@ -32,7 +32,7 @@
           <label class="lbl" for="source" data-i18n="labelSource">From</label>
           <select id="source" class="sel"></select>
         </div>
-        <div class="swap" aria-hidden="true">→</div>
+        <div class="swap" aria-hidden="true"><svg class="ico" viewBox="0 0 16 16"><path d="M2.5 8h11M9.5 4l4 4-4 4"/></svg></div>
         <div class="col">
           <label class="lbl" for="target" data-i18n="labelTarget">To</label>
           <select id="target" class="sel"></select>
@@ -175,7 +175,7 @@
               <select id="qt-source" class="sel"></select>
             </div>
             <!-- 翻訳元⇄翻訳先の入れ替え。翻訳元が auto のときは翻訳先に auto を入れられないため popup.js が無効化する -->
-            <button id="qt-swap" class="swap-btn" type="button" title="Swap source and target languages" aria-label="Swap source and target languages" data-i18n-attr="title:qtSwapTitle;aria-label:qtSwapTitle">⇄</button>
+            <button id="qt-swap" class="swap-btn" type="button" title="Swap source and target languages" aria-label="Swap source and target languages" data-i18n-attr="title:qtSwapTitle;aria-label:qtSwapTitle"><svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M2.5 5h11M10.5 2l3 3-3 3M13.5 11h-11M5.5 8l-3 3 3 3"/></svg></button>
             <div class="col">
               <label class="lbl" for="qt-target" data-i18n="qtTarget">Target (quick)</label>
               <select id="qt-target" class="sel"></select>
@@ -186,17 +186,18 @@
           <div class="qt-wrap">
             <textarea class="qt-in" id="qt-in" aria-label="Text to translate" rows="3" maxlength="6000" spellcheck="false" placeholder="Type or paste here (does not translate the page)" data-i18n-attr="aria-label:qtInputLabel;placeholder:qtPlaceholder"></textarea>
             <div class="qt-mid" aria-hidden="true">
-              <span class="qt-arrow">↓</span>
+              <span class="qt-arrow"><svg class="ico" viewBox="0 0 16 16"><path d="M8 2.5v11M4.5 10L8 13.5 11.5 10"/></svg></span>
               <span class="qt-spin"></span>
             </div>
             <div class="qt-out" id="qt-out" data-ph="Translation appears here" aria-live="polite"></div>
             <div class="qt-foot">
               <span class="qt-count" id="qt-count"></span>
-              <span class="grow"></span>
-              <button class="qt-mini" id="qt-speak-in" type="button" data-i18n="qtSpeakIn" title="Speak the source text (click again to stop)" data-i18n-attr="title:qtSpeakInTitle">🔊 Source</button>
-              <button class="qt-mini" id="qt-speak-out" type="button" data-i18n="qtSpeakOut" title="Speak the translation (click again to stop)" data-i18n-attr="title:qtSpeakOutTitle">🔊 Result</button>
-              <button class="qt-mini" id="qt-clear" type="button" data-i18n="qtClear">Clear</button>
-              <button class="qt-mini copy" id="qt-copy" type="button" data-i18n="qtCopy">Copy</button>
+              <div class="qt-actions">
+                <button class="qt-mini" id="qt-speak-in" type="button" data-i18n="qtSpeakIn" title="Speak the source text (click again to stop)" data-i18n-attr="title:qtSpeakInTitle">Source</button>
+                <button class="qt-mini" id="qt-speak-out" type="button" data-i18n="qtSpeakOut" title="Speak the translation (click again to stop)" data-i18n-attr="title:qtSpeakOutTitle">Result</button>
+                <button class="qt-mini" id="qt-clear" type="button" data-i18n="qtClear">Clear</button>
+                <button class="qt-mini copy" id="qt-copy" type="button" data-i18n="qtCopy">Copy</button>
+              </div>
             </div>
           </div>
         </div>
@@ -386,7 +387,7 @@
         <div class="model-head">
           <span class="lbl" id="model-list-label" data-i18n="labelModel">Model</span>
           <button id="refresh-models" class="refresh-btn" type="button" title="Fetch the latest models (API key required)" data-i18n-attr="title:modelRefreshTitle">
-            <span class="refresh-ico" aria-hidden="true">↻</span>
+            <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><path d="M13 8a5 5 0 1 1-1.5-3.5M13 2.5v3h-3"/></svg>
             <span data-i18n="modelRefresh">Refresh</span>
           </button>
         </div>
