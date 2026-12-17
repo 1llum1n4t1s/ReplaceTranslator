@@ -1,5 +1,5 @@
 # 更新方針: 毎週月曜09:00（日本時間）、minor/patchを集約、majorは個別PR。
-# 更新PRはDependency validationなどのCI結果を確認して手動でマージします。
+# 更新PRは dependabot-auto-merge.yml がCI成功を確認して自動マージします（overrides・patchなどを変えるPRは手動で確認します）。
 version: 2
 updates:
 - package-ecosystem: github-actions

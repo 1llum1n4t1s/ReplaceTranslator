@@ -134,14 +134,29 @@ test("web-extのFileFilterが実OSのパスで秘密ファイル・依存・成�
   }
 });
 
-// web-ext → @devicefarmer/adbkit は node-forge を exact 固定するため、override で 1.4.3 以降へ上げる。
-// GHSA-6889-vf6x-f3g5 / GHSA-w4xr-hqv8-ch44 / GHSA-6cv4-p8m7-4r25 / GHSA-j8rw-jp99-435v（<=1.4.2）の再発を防ぐ。
+// addons-linter → cheerio → css-select は css-what 6 を指定するため、override で 8.1.0 以降へ上げる。
+// GHSA-4x64-245j-54h4 / GHSA-2xp8-p559-r942 / GHSA-9j36-46c5-8qff（<8.1.0）の再発を防ぐ。
+test("addons-linterのcheerioが修正版のcss-whatでセレクターを評価する", () => {
+  const cheerioRequire = createRequire(addonsRequire.resolve("cheerio"));
+  const selectRequire = createRequire(cheerioRequire.resolve("cheerio-select"));
+  const whatRequire = createRequire(selectRequire.resolve("css-select"));
+  const [major, minor] = whatRequire("css-what/package.json").version.split(".").map(Number);
+  assert.ok(major > 8 || (major === 8 && minor >= 1), "css-what が 8.1.0 未満");
+
+  const { load } = addonsRequire("cheerio");
+  const $ = load('<script src="a.js"></script><script>x</script>', null, false);
+  assert.equal($("script:not([src])").length, 1);
+  assert.equal($('script[src$=".JS" i]').length, 1);
+});
+
+// web-ext → @devicefarmer/adbkit は node-forge を exact 固定するため、override で 1.4.5 以降へ上げる。
+// GHSA-6889-vf6x-f3g5 / GHSA-w4xr-hqv8-ch44 / GHSA-6cv4-p8m7-4r25 / GHSA-j8rw-jp99-435v（<=1.4.2）などの再発を防ぐ。
 test("web-extが実際に解決するnode-forgeが既知脆弱性の修正版で、鍵生成APIを維持する", () => {
   const adbkitRequire = createRequire(webExtRequire.resolve("@devicefarmer/adbkit"));
   const manifest = adbkitRequire("node-forge/package.json");
   const [major, minor, patch] = manifest.version.split(".").map(Number);
   assert.equal(major, 1);
-  assert.ok(minor > 4 || (minor === 4 && patch >= 3), `node-forge ${manifest.version} は 1.4.3 未満`);
+  assert.ok(minor > 4 || (minor === 4 && patch >= 5), `node-forge ${manifest.version} は 1.4.5 未満`);
   const forge = adbkitRequire("node-forge");
   assert.equal(typeof forge.pki.rsa.generateKeyPair, "function");
   assert.equal(typeof forge.md.sha1.create, "function");
