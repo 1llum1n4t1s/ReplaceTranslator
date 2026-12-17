@@ -1,8 +1,8 @@
 ============================================================
 Firefox AMO listing (parsed by scripts/New-AmoMetadata.mjs -> amo-metadata.json)
 Sections in order: Name -> Summary -> Description. Lines before the first ■ are ignored.
-Inside the description use [brackets] for sub-headings, not ■ (a new ■ starts a new section).
-(Parsing stops at the "=== END ===" line, which also marks the end of Edictora's extraction range.)
+CI sends only Name and Summary. The description (from ■ Description to "=== END ===")
+is sent to AMO only by Edictora. Use [brackets] for sub-headings inside it.
 ============================================================
 
 ■ Name (AMO max 50 chars)

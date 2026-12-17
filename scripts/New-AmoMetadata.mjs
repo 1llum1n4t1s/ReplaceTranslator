@@ -2,17 +2,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-// AMO は見出しより後の本文だけを受け取る。説明内の追加セクションも保持する。
+// 説明は Edictora だけが AMO へ書く（版の提出でも送ると書式が食い違う）。ここでは名前と概要だけを読む。
 export function parseListing(text) {
   const sections = [];
   for (const line of text.split(/\r?\n/)) {
-    if (line === '=== END ===') break;
     if (line.startsWith('■')) sections.push([]);
     else if (sections.length) sections.at(-1).push(line);
   }
-  if (sections.length < 3) throw new Error('Listing requires name, summary and description sections');
-  const [name, summary, ...description] = sections.map(lines => lines.join('\n').trim());
-  return { name, summary, description: description.filter(Boolean).join('\n\n').trim() };
+  if (sections.length < 2) throw new Error('Listing requires name and summary sections');
+  const [name, summary] = sections.map(lines => lines.join('\n').trim());
+  return { name, summary };
 }
 
 export async function createMetadata(root = resolve(dirname(fileURLToPath(import.meta.url)), '..')) {
@@ -22,11 +21,11 @@ export async function createMetadata(root = resolve(dirname(fileURLToPath(import
     homepage: { 'en-US': 'https://github.com/1llum1n4t1s/ReplaceTranslator' },
     support_url: { 'en-US': 'https://github.com/1llum1n4t1s/ReplaceTranslator/issues' },
     version: { license: pkg.license || 'MIT' },
-    name: {}, summary: {}, description: {},
+    name: {}, summary: {},
   };
   for (const [locale, language] of [['ja', 'ja'], ['en-US', 'en']]) {
     const listing = parseListing(await readFile(resolve(root, `webstore/store-listing.firefox.${language}.txt`), 'utf8'));
-    for (const field of ['name', 'summary', 'description']) metadata[field][locale] = listing[field];
+    for (const field of ['name', 'summary']) metadata[field][locale] = listing[field];
   }
   return metadata;
 }
