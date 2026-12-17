@@ -709,11 +709,13 @@ if (typeof importScripts === "function") {
 
   // 訳文数の不一致。出力切れ/フォーマット崩れ = バッチが大きすぎる兆候なので、サイズ失敗として次サイズを縮小して返し、
   // 同じ大きさで再試行/再キューを繰り返して未翻訳のまま諦めるのを防ぐ (quick は学習を汚さない)。
-  function incompleteFailure(providerId, translations, textCount, durationMs, tune) {
+  // ただし resend=true (生成は正常終了し、崩れたのは形式だけ) は大きさが原因ではないので学習サイズを縮めず、
+  // content にすぐの再送を指示する。
+  function incompleteFailure(providerId, translations, textCount, durationMs, tune, resend) {
     return {
-      ok: false, error: "incomplete",
+      ok: false, error: "incomplete", resend,
       got: Array.isArray(translations) ? translations.length : 0, want: textCount,
-      nextBatchSize: tune ? updateBatchTuning(providerId, textCount, durationMs, true) : currentBatchSizeFor(providerId),
+      nextBatchSize: tune && !resend ? updateBatchTuning(providerId, textCount, durationMs, true) : currentBatchSizeFor(providerId),
     };
   }
 
@@ -775,7 +777,8 @@ if (typeof importScripts === "function") {
     // 訳文数が要求数と不一致 (出力切れ / フォーマット崩れ) のときはバッチ全体を不完全とみなし、
     // ok:true で確定させない。取りこぼしたノードが未翻訳のまま「処理済み」にされるのを防ぎ、リトライ可能にする。
     if (!Array.isArray(translations) || translations.length !== texts.length) {
-      return incompleteFailure(providerId, translations, texts.length, durationMs, tune);
+      return incompleteFailure(providerId, translations, texts.length, durationMs, tune,
+        !settings.formatResent && ProviderApi.canResendAsIs(providerId, json, req.body));
     }
     const usage = ProviderApi.parseUsage(providerId, json);
     recordUsage(providerId, usage); // 同期メモリ更新 (storage await を critical path から除去)
@@ -830,6 +833,7 @@ if (typeof importScripts === "function") {
     const sse = StreamParse.createSseDataReader(); // 行バッファ (SSE は \n\n 区切り。1 行ずつ処理)
     let content = "";      // 蓄積した delta (最終の完全パース用 = 真実)
     let usageObj = null;
+    let finishObj = null;
     let idx = 0;
     try {
       for (;;) {
@@ -844,6 +848,7 @@ if (typeof importScripts === "function") {
             for (const text of extractor.feed(delta)) { if (onPartial) { try { onPartial(idx, text); } catch (_e) { /* noop */ } } idx++; }
           }
           if (obj.usage) usageObj = obj;
+          if (obj.choices?.[0]?.finish_reason) finishObj = obj;
         }
       }
     } catch (e) {
@@ -855,7 +860,8 @@ if (typeof importScripts === "function") {
     const translations = ProviderApi.extractTranslations(content);
     if (!Array.isArray(translations) || translations.length !== texts.length) {
       // stream は通ったが出力が不完全。非stream にフォールバックすると二重課金なので incomplete を返し translator にリトライさせる。
-      return incompleteFailure(providerId, translations, texts.length, Date.now() - t0, true);
+      return incompleteFailure(providerId, translations, texts.length, Date.now() - t0, true,
+        !settings.formatResent && ProviderApi.canResendAsIs(providerId, finishObj, req.body));
     }
     const usage = usageObj ? ProviderApi.parseUsage(providerId, usageObj) : null;
     if (usage) recordUsage(providerId, usage);
@@ -1862,6 +1868,8 @@ if (typeof importScripts === "function") {
     // 復元/再翻訳で中断できるよう AbortController をタブ単位で登録する。ただし quick
     // (popup クイック翻訳 / 選択テキスト翻訳) は短い単発で、ページの復元/再翻訳 (abortTab) に
     // 巻き込んで中断させたくないため abort グループに登録しない (content 側は reqId ガードで stale 応答を捨てる)。
+    // 形式崩れの再送は「そのまま再送できる」扱いにせず、再び失敗したら学習サイズを縮める。
+    if (msg.resent === true) settings = { ...settings, formatResent: true };
     const controller = new AbortController();
     const untrack = msg.quick ? () => {} : trackController(tabId, controller, "page");
     try {

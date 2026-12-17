@@ -89,3 +89,25 @@ test("translateWithCache は L2/L3 cache 命中の元 batch 位置を cacheHitIn
   assert.deepEqual(all.cacheHitIndices, [0, 1]);
   assert.equal(all.cacheHits, 2);
 });
+
+test("正常終了した件数ずれは学習サイズを縮めず resend を返し、出力切れは従来どおり縮める", async () => {
+  let stopReason = "end_turn";
+  const h = pageHarness({
+    initial: { provider: "anthropic", apiKeys: { anthropic: "test-key" }, models: { anthropic: "claude-sonnet-5-5" } },
+    fetchResponse: async url => {
+      if (!new URL(url).pathname.endsWith("/messages")) return null;
+      return { ok: true, status: 200, json: async () => ({ stop_reason: stopReason, content: [{ text: '{"translations":["a"]}' }] }) };
+    },
+  });
+  const texts = Array.from({ length: 40 }, (_, i) => `text ${i}`);
+  const format = await translate(h, texts);
+  assert.equal(format.error, "incomplete");
+  assert.equal(format.resend, true);
+  const again = await h.send({ action: "TRANSLATE_BATCH", sessionId: 1, batchId: 2, texts, contexts: [], resent: true }, pageSender);
+  assert.equal(again.resend, false);
+  assert.ok(again.nextBatchSize < format.nextBatchSize);
+  stopReason = "max_tokens";
+  const truncated = await translate(h, texts);
+  assert.equal(truncated.resend, false);
+  assert.ok(truncated.nextBatchSize <= again.nextBatchSize);
+});

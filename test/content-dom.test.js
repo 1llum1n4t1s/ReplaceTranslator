@@ -312,7 +312,7 @@ test("1件の長さ上限を超えた未翻訳ノードは強参照せず、更�
     ${functionSource(TRANSLATOR_SOURCE, "clearScopeRetries")}
     let droppedTransient = 0, translating = true;
     const handleLocationChange = () => false;
-    const blockAncestor = () => null, isNmtProvider = () => true;
+    const blockAncestor = () => null, isNmtProvider = () => true, alreadyInTarget = () => false;
     const ingest = (node) => enqueue(node, 0);
     ${functionSource(TRANSLATOR_SOURCE, "enqueue")}
     ${functionSource(TRANSLATOR_SOURCE, "onMutate")}
@@ -485,7 +485,7 @@ const loadFlush = (translationBatch, opts = {}) => vm.runInNewContext(`(() => {
   const sendBatch = (batch) => new Promise((resolve) => { batches.push(batch); sends.push(resolve); });
   ${functionSource(TRANSLATOR_SOURCE, "sendBatchWithRetry")}`
     : "const sendBatchWithRetry = (batch) => new Promise((resolve) => { batches.push(batch); sends.push(resolve); });"}
-  ${["noteProviderAnswered", "batchMembers", "groupBatchItems", "requeueIncompleteBatch", "requeueTimedOutBatch", "returnUnsent", "giveUpPending", "isRewritten", "isPendingOriginal", "providerAnswered",
+  ${["noteProviderAnswered", "batchMembers", "groupBatchItems", "claimImmediateResend", "requeueIncompleteBatch", "requeueTimedOutBatch", "returnUnsent", "giveUpPending", "isRewritten", "isPendingOriginal", "providerAnswered",
     "dropBatch", "holdForRetry", "armRetryTimer", "clearRetryWaiting",
     "fireRetryWaiting", "chargePageBudget", "refundCacheHits", "handleBatchResult", "flushQueued", "flush", "maybeAnnounceDone"]
     .map((name) => functionSource(TRANSLATOR_SOURCE, name)).join("\n  ")}
@@ -811,6 +811,37 @@ test("incomplete で縮めたときも warm-up を終える", async () => {
   api.sends[0]({ ok: false, error: "incomplete", nextBatchSize: 6 });
   await pending;
   assert.equal(api.warmupLeft, 0);
+});
+
+test("形式だけ崩れた応答は縮めず同じ flush で直ちに 1 回送り直し、2 回目は分割して再キューする", async () => {
+  const api = loadFlush(loadBatch());
+  api.setBatchSize(4);
+  for (let i = 0; i < 8; i++) api.push("t" + i);
+  const pending = api.flush();
+  await tick();
+  const broken = { ok: false, error: "incomplete", resend: true, nextBatchSize: 4 };
+  api.sends[0](broken);
+  await tick();
+  assert.deepEqual(Array.from(api.batches[1], (g) => g.text), ["t0", "t1", "t2", "t3"], "未送信の t4 以降より先に同じ内容を送る");
+  api.sends[1](broken);
+  await tick();
+  assert.equal(api.batchSize, 2, "2 回目の失敗は半分に分割する");
+  assert.deepEqual(Array.from(api.queue, (b) => [b.text, b.incompleteRetry]), [["t0", 1], ["t1", 1], ["t2", 1], ["t3", 1]]);
+  await pumpUntilSettled(api, pending, (i) => i < 2 ? broken : { ok: true, translations: Array(api.batches[i].length).fill("訳") });
+  assert.equal(api.droppedTransient, 0);
+});
+
+test("件数ずれは半分に分けて、未送信より先に直ちに送り直す", async () => {
+  const api = loadFlush(loadBatch());
+  api.setBatchSize(4);
+  for (let i = 0; i < 8; i++) api.push("t" + i);
+  const pending = api.flush();
+  await tick();
+  await pumpUntilSettled(api, pending, (i) => i === 0
+    ? { ok: false, error: "incomplete", resend: true, got: 3, want: 4, nextBatchSize: 4 }
+    : { ok: true, translations: Array(api.batches[i].length).fill("訳") });
+  assert.deepEqual(Array.from(api.batches, (b) => Array.from(b, (g) => g.text).join()), ["t0,t1,t2,t3", "t0,t1", "t2,t3", "t4,t5,t6,t7"]);
+  assert.equal(api.droppedTransient, 0);
 });
 
 test("1 本だけ遅いバッチ (MIN 以下) は再送待ちへ回すだけで、同じ flush の未送信と他の worker は止まらない", async () => {

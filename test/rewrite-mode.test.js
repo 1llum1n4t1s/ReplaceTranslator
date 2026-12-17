@@ -359,3 +359,12 @@ test("スタイル一覧は凍結配列で公開され、popup の選択肢と�
     assert.match(html, new RegExp(`<option id="rewrite-style-${style}" value="${style}"`));
   }
 });
+
+test("日本語の文言の判定は、かなの無い文・外国語が主の文を含めない", () => {
+  const { Lang } = require("./_load-actions.js");
+  for (const s of ["返信を表示する", "に参加", "5件の返信があります", "コーヒー", "Tシャツを買う", "5件の返信", "票の賛成票"]) assert.equal(Lang.isJapanese(s), true, s);
+  for (const s of ["", "Reply", "返信", "ClaudeCode に参加", "I love ラーメン", "Watching 鬼滅の刃", "What does よろしく mean?",
+    "Wow. Nice. すごい", "おすすめ Best Seller", "ＮＥＷ ポケモン", "今天天气很好我们一起去公园了",
+    "안녕 こんにちは"]) assert.equal(Lang.isJapanese(s), false, s);
+  for (const s of ["台灣の美食推薦", "我们の新产品"]) assert.equal(Lang.isJapanese(s, "zh-Hans"), false, s);
+});

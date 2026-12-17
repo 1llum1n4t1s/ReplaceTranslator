@@ -627,6 +627,10 @@
     const fence = text.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
     if (fence) text = fence[1].trim();
     try { return JSON.parse(text); } catch (_e) { /* フォールバックへ */ }
+    // 応答を正常に終えても最後の } だけ抜けることがある (Claude で確認)。1 個だけ補い、他の欠けは救わない。
+    if (text.startsWith("{") && text.endsWith("]")) {
+      try { return JSON.parse(text + "}"); } catch (_e) { /* フォールバックへ */ }
+    }
     const s = text.indexOf("{");
     const e = text.lastIndexOf("}");
     if (s >= 0 && e > s) { try { return JSON.parse(text.slice(s, e + 1)); } catch (_e2) { return null; } }
@@ -641,6 +645,20 @@
     // 全要素が文字列のときだけ採用する。オブジェクト等が混じるスキーマ崩れ (例 [{translation:"..."}]) を
     // String 化して "[object Object]" を貼り付けてしまうのを避け、パース失敗 ([]) 扱いでリトライに回す。
     return arr.every((x) => typeof x === "string") ? arr : [];
+  }
+
+  // 同じ内容をそのまま送り直す価値があるか (訳文数の不一致・JSON 崩れの扱いを分ける)。生成を正常に終えていれば
+  // 原因は大きさではないので縮めずに再送できる。出力切れ・理由不明・temperature 固定 (同じ失敗を繰り返す) は false。
+  function canResendAsIs(providerId, json, requestBody) {
+    const reason = String(stopReason(providerId, json) || "").toUpperCase();
+    const body = requestBody || {};
+    const temperature = body.generationConfig ? body.generationConfig.temperature : body.temperature;
+    return (reason === "STOP" || reason === "END_TURN") && temperature !== 0;
+  }
+
+  function stopReason(providerId, json) {
+    if (isOpenAICompat(providerId)) return json?.choices?.[0]?.finish_reason;
+    return providerId === "anthropic" ? json?.stop_reason : json?.candidates?.[0]?.finishReason;
   }
 
   function parseResponse(providerId, json) {
@@ -947,8 +965,7 @@
   }
 
   function parseImageResult(providerId, json) {
-    const reason = isOpenAICompat(providerId) ? json?.choices?.[0]?.finish_reason :
-      (providerId === "anthropic" ? json?.stop_reason : json?.candidates?.[0]?.finishReason);
+    const reason = stopReason(providerId, json);
     const truncated = ["LENGTH", "MAX_TOKENS"].includes(String(reason || "").toUpperCase());
     const content = extractContent(providerId, json);
     const text = typeof content === "string" ? content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "") : "";
@@ -970,6 +987,7 @@
     parseCatalogModels,
     buildRequest,
     extractTranslations,
+    canResendAsIs,
     parseResponse,
     streamDelta,
     supportsStream: isOpenAICompat, // SSE 早出しは OpenAI 互換社のみ (stream + stream_options を共有)

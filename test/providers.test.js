@@ -1467,3 +1467,22 @@ describe("ProviderApi.parseImageResult", () => {
     });
   });
 });
+
+describe("ProviderApi の形式崩れ", () => {
+  it("閉じ } の欠けだけを補い、途中で切れた出力は救わない", () => {
+    assert.deepEqual(ProviderApi.extractTranslations('{"translations":["a","b"]'), ["a", "b"]);
+    assert.deepEqual(ProviderApi.extractTranslations('{"translations":["a","b]'), []);
+    assert.deepEqual(ProviderApi.extractTranslations('{"translations":["a",'), []);
+  });
+
+  it("そのままの再送は、生成が正常終了し temperature 固定でないときだけ", () => {
+    const can = ProviderApi.canResendAsIs;
+    assert.equal(can("anthropic", { stop_reason: "end_turn" }, {}), true);
+    assert.equal(can("anthropic", { stop_reason: "max_tokens" }, {}), false);
+    assert.equal(can("openai", { choices: [{ finish_reason: "stop" }] }, {}), true);
+    assert.equal(can("openai", { choices: [{ finish_reason: "stop" }] }, { temperature: 0 }), false);
+    assert.equal(can("gemini", { candidates: [{ finishReason: "STOP" }] }, { generationConfig: {} }), true);
+    assert.equal(can("gemini", { candidates: [{ finishReason: "STOP" }] }, { generationConfig: { temperature: 0 } }), false);
+    assert.equal(can("anthropic", null, {}), false);
+  });
+});

@@ -69,6 +69,18 @@
     return (byCode[base] && base !== "auto") ? base : null;
   }
 
+  // 1 つの文言が日本語で書かれていて訳す必要がないか。迷うものは false (= 送って LLM に任せる)。
+  // かなが必須 (漢字だけでは中国語と区別できない)。中国語は装飾に「の」を混ぜるので、翻訳元が中国語 (source) なら「の」だけでは日本語とみなさない。
+  // かな・漢字以外の 2 文字以上の語がある文言 (英語混じり等) と、かなが かな+漢字の 1/8 に満たないものも送る。
+  function isJapanese(text, source) {
+    const s = String(text || "");
+    const kana = s.match(/[\p{sc=Hiragana}\p{sc=Katakana}]/gu) || [];
+    if (!kana.length || (String(source).startsWith("zh") && kana.every((k) => k === "の"))) return false;
+    if (/\p{sc=Latin}{2}|(?![\p{sc=Latin}\p{sc=Han}\p{sc=Hiragana}\p{sc=Katakana}ー々ｰ])\p{L}/u.test(s)) return false;
+    const han = (s.match(/\p{sc=Han}/gu) || []).length;
+    return kana.length * 8 >= kana.length + han;
+  }
+
   // 自動翻訳時に、翻訳先言語が主体のページをスキップするか判定する。
   // 手動翻訳は少数の異言語テキストを訳したい明示操作なので、混在率にかかわらずスキップしない。
   function shouldSkipSameLanguage(pageLang, targetLang, otherPct, threshold, manual) {
@@ -85,6 +97,7 @@
     targets,
     normalizeCode,
     shouldSkipSameLanguage,
+    isJapanese,
   });
 
   globalThis.Lang = Lang;

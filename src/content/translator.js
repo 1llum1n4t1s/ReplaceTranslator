@@ -219,6 +219,13 @@
     return true;
   }
 
+  // 翻訳先が日本語のとき、すでに日本語の文言は送らない (言い換えは日本語の文が入力なので除く)。
+  // accept() には入れない: ページ言語の検出 (samplePageText) は日本語の文も数える必要がある。
+  function alreadyInTarget(text) {
+    return Boolean(settings) && settings.targetLang === "ja" &&
+      !(settings.rewriteMode === true && !isNmtProvider()) && Lang.isJapanese(text, settings.sourceLang);
+  }
+
   // SKIP_CLOSEST を shadow 境界を越えて判定する。closest() は自分の root (shadowRoot) までしか遡らず host を見ないため、
   // <my-widget translate="no"> のようにホスト側に付いた除外マーカーを取りこぼす。getRootNode().host を辿って上位 tree も確認する。
   function skippedByMarker(el) {
@@ -684,6 +691,7 @@
   function enqueue(node, y, context) {
     if (!node || queuedNodes.has(node) || translatedNodes.has(node) || budgetSkippedNodes.has(node) || retryWaiting.has(node)) return;
     const text = String(node.nodeValue || "");
+    if (alreadyInTarget(text)) return; // 訳しても変わらないので送らない (未訳にも数えない)
     if (text.length > PAGE_MAX_SINGLE_CHARS) {
       // 1 件の長さ上限を超える分は原文のまま残し、done(partial)で正直に通知する。件数・文字数の予算は
       // API へ送る一意要素だけを数えるため、flush の chargePageBudget で判定する (メモ命中・重複は数えない)。
@@ -719,9 +727,11 @@
     pendingBatches.set(batchId, batch);
     const texts = batch.map((b) => b.text);
     const contexts = batch.map((b) => b.context || "");
+    // 形式崩れで送り直したノードを含むバッチ。再び崩れたら SW は学習サイズを縮める。
+    const resent = batch.some((g) => (g.members || []).some((m) => m.formatResent));
     return new Promise((resolve) => {
       try {
-        chrome.runtime.sendMessage({ action: A.TRANSLATE_BATCH, texts, contexts, settings, batchId, sessionId }, (res) => {
+        chrome.runtime.sendMessage({ action: A.TRANSLATE_BATCH, texts, contexts, settings, batchId, sessionId, resent }, (res) => {
           pendingBatches.delete(batchId);
           if (chrome.runtime.lastError) {
             resolve({ ok: false, error: "runtime", message: chrome.runtime.lastError.message });
@@ -765,8 +775,8 @@
       // MyMemory 等の NMT は無料枠で 429 を即返す。429 を数百ms 後にリトライしても解けず、
       // 指数バックオフ分(約2秒/バッチ)を丸ごと無駄にするだけなので、NMT の 429 は即諦める。
       const isNmt = isNmtProvider();
-      // incomplete は同一 batch を再送しても入力/出力 token を重ねるだけなので、ここでは retry しない。
-      // flush が background の nextBatchSize を採用し、未訳分をより小さい batch へ分割して再キューする。
+      // incomplete はここでは retry しない。flush が扱う: 形式崩れは 1 回だけ直ちに送り直し
+      // (件数ずれは半分に分ける)、それ以外は未訳分をより小さい batch へ分割して再キューする。
       const transient = TranslationBatch.shouldRetry(res, { isNmt, quotaScope: quotaScope(res) });
       if (transient && attempt < MAX_RETRY) {
         // HTTP ステータス付きの失敗 (429・5xx) もプロバイダの応答。送り直しがタイムアウトしても停止・打ち切りに数えない。
@@ -875,6 +885,20 @@
   // (旧実装は pending 全件で rect を読んでいた → block 単位で enqueue 時に 1 回読む方式に変更し reflow を削減)。
   function sortTopDown(items) {
     items.sort((a, b) => a._y - b._y);
+  }
+
+  // 形式だけ崩れた応答 (res.resend) の未訳分を、直ちに 1 回だけ送り直すバッチの配列にする。件数ずれ (res.got > 0) は
+  // 同じ内容だと繰り返しやすいので半分に分け、JSON 崩れはそのまま送る。分割の回数 (incompleteRetry) は消費しない。
+  // 返り値が空なら (2 回目以降) 通常の requeueIncompleteBatch で分割する。
+  function claimImmediateResend(batch, res) {
+    const pending = batch.flatMap(batchMembers).filter(isPendingOriginal);
+    if (pending.some((b) => b.formatResent || b.incompleteRetry)) return [];
+    for (const b of pending) { b.formatResent = true; queuedNodes.add(b.node); }
+    const groups = batch.filter((group) => batchMembers(group).some(isPendingOriginal));
+    if (!groups.length) return [];
+    if (!(res.got > 0) || groups.length === 1) return [groups];
+    const half = Math.ceil(groups.length / 2);
+    return [groups.slice(0, half), groups.slice(half)];
   }
 
   // LLM 出力が途中で切れた/入力上限を超えたバッチの、まだ原文のままのノードを queue へ戻す。
@@ -1209,8 +1233,9 @@
     // → BatchTuner が育てたサイズが同一 flush 内のあとのバッチにも即反映される (旧: flush 開始時のサイズで固定)。
     let cursor = 0;
     // 未送信グループを取り出し (カーソルを末尾へ進め)、他の worker も次のバッチを切り出さないようにする。
+    const redo = []; // 形式崩れの送り直し。区切りを保ったまま、未送信より先に送る (worker 間で共有)
     const takeUnsent = () => {
-      const rest = groupedToSend.slice(cursor);
+      const rest = redo.splice(0).flat().concat(groupedToSend.slice(cursor));
       cursor = groupedToSend.length;
       return rest;
     };
@@ -1218,16 +1243,19 @@
     const probe = stallProbe;
     const minSize = (globalThis.BatchTuner && BatchTuner.MIN) || 1;
     async function worker() {
-      while (cursor < groupedToSend.length) {
+      while (redo.length || cursor < groupedToSend.length) {
         if (myRun !== runId || fatal || !translating) return;
         if (stallUntil > Date.now()) { returnUnsent(takeUnsent()); return; } // 別の worker が停止を始めた
         // 開始直後の数バッチは小サイズ (TTF 短縮 + 全ワーカーに分散)。以降は自動学習サイズ。
-        let size;
-        if (probe) size = Math.max(1, Math.min(minSize, currentBatchSize));
-        else if (warmupLeft > 0) { warmupLeft--; size = WARMUP_BATCH_SIZE; }
-        else size = Math.max(1, currentBatchSize);
-        const batch = groupedToSend.slice(cursor, cursor + size);
-        cursor += batch.length;
+        let batch = redo.shift();
+        if (!batch) {
+          let size;
+          if (probe) size = Math.max(1, Math.min(minSize, currentBatchSize));
+          else if (warmupLeft > 0) { warmupLeft--; size = WARMUP_BATCH_SIZE; }
+          else size = Math.max(1, currentBatchSize);
+          batch = groupedToSend.slice(cursor, cursor + size);
+          cursor += batch.length;
+        }
         batch.suspect = consecutiveTimeouts > 0 || stallProbe; // 直前もタイムアウトだった送信が再び止まったら打ち切る
         batch.answerSeq = answerSeq; // 戻るまでに別のバッチで応答があったら打ち切らない
         batch.probe = probe;
@@ -1239,6 +1267,13 @@
           // バッチサイズ自動学習は background(tuningMem) を単一ソースとし、ok/エラー問わず nextBatchSize を採用する。
           if (res && res.nextBatchSize) currentBatchSize = res.nextBatchSize;
           refundCacheHits(batch, res);
+          // 形式崩れは flush 全体の終了を待たずに送り直す。
+          const resend = res && res.resend ? claimImmediateResend(batch, res) : [];
+          if (resend.length) {
+            noteProviderAnswered();
+            redo.push(...resend);
+            continue;
+          }
           const stop = handleBatchResult(batch, res);
           // 止まったプロバイダへ残りを送り続けない: 停止は未送信を queue へ戻し、打ち切りは当該・未送信・queue を恒久未訳にする。
           if (stop === "stall") returnUnsent(takeUnsent());
