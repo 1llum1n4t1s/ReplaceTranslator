@@ -45,4 +45,4 @@ popup・FAB・右クリック・自動翻訳が `TRANSLATE_PAGE` を送り、Ser
 
 ## 製品ページの配信先
 
-配信HTMLは `../vps-web/lp/replacetranslator/`（編集元は `../vps-web/tools/lp/templates/`）、公開実体はVPSの `/srv/www/lp/replacetranslator/`。Caddy設定は `../vps-web/deploy/caddy-sites/lp-replacetranslator.caddy`、配信スクリプトは `../vps-web/deploy/deploy-lp.ps1`。作業規約は [AGENTS.md](AGENTS.md#ビルド--テスト--lint-コマンド) を参照する。
+公開ページはプライバシーポリシー（<https://privacy.kagayoi.com/replacetranslator>）。配信HTMLは `../Web/lp/privacy/replacetranslator.html`（編集元は `../Web/tools/lp/templates/lp__privacy__replacetranslator.html`）、配信定義は `../Web/deploy/lp-sites.json`、配信スクリプトは `../Web/deploy/deploy-lp.ps1`。作業規約は [AGENTS.md](AGENTS.md#コマンド) を参照する。

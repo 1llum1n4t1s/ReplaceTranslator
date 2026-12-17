@@ -6,7 +6,7 @@
 - `bun --bun run test`（単一: `bun test ./test/providers.test.js`、名前: `bun test --test-name-pattern "BatchTuner"`）と `bun run lint`。変更時は両方を通す。実 DOM + LLM の統合テストは無いため統合ロジックは慎重にレビューし、実機確認は API キーが要るためゆろさん側で行う
 - `zip.ps1` / `zip.sh`: 単一 `manifest.json` から Chrome zip + Firefox xpi を生成
 - `icons/icon{16,48,128}.png` は commit 済み（原本 `webstore/icon.svg`）
-- 製品ページの配信は `../vps-web/deploy/deploy-lp.ps1`（配置は [DESIGN.md](DESIGN.md#製品ページの配信先)）
+- 製品ページの配信は `../Web/deploy/deploy-lp.ps1`（配置は [DESIGN.md](DESIGN.md#製品ページの配信先)）
 
 ## 構造
 popup / FAB / 右クリック → background(SW)（API キー保管・代理 fetch・動的モデル取得）⇄ content(translator.js)。メッセージは `actions.js` の `Actions` 定数で識別し、設定変更は `APPLY_SETTINGS` → SW が `SettingsSchema.normalize` を通して保存する。lib は IIFE + globalThis 公開（直接 import 無し）。新規公開した定数は `eslint.config.js` の `ACTIONS_GLOBALS` に追記する。
