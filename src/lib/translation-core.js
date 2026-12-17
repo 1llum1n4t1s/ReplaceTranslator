@@ -111,7 +111,7 @@
     }),
     mymemory: Object.freeze({
       id: "mymemory",
-      label: "MyMemory (free / no key)",
+      label: "MyMemory",
       // 無料の NMT。GET 方式・1 テキスト/リクエスト・q は最大 500 バイト・LLM ではない
       endpoint: "https://api.mymemory.translated.net/get",
       defaultModel: null,
@@ -195,12 +195,49 @@
     return result;
   }
 
+  // 正規表現は '*' が重なる規則でバックトラックして止まるため、'*' で区切った部分を順に探す。
+  // 照合先（URL の href・hostname・path）は ASCII なので、大文字小文字は A-Z だけそろえる。
   function globMatches(value, pattern, prefix) {
-    const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*");
-    try { return new RegExp(`^${escaped}${prefix ? "" : "$"}`, "i").test(value); } catch (_e) { return false; }
+    const lower = (text) => text.replace(/[A-Z]+/g, (chars) => chars.toLowerCase());
+    const text = lower(value);
+    const parts = lower(pattern).split("*");
+    if (prefix) parts.push("");
+    if (parts.length === 1) return text === parts[0];
+    const first = parts.shift();
+    const last = parts.pop();
+    if (!text.startsWith(first)) return false;
+    let pos = first.length;
+    for (const part of parts) {
+      const found = text.indexOf(part, pos);
+      if (found < 0) return false;
+      pos = found + part.length;
+    }
+    return text.length - last.length >= pos && text.endsWith(last);
   }
 
-  function autoBlacklistPatternMatches(url, pattern) {
+  // 照合先の hostname は Punycode なので、規則の非 ASCII ホストをラベル単位で同じ形へそろえる
+  // (保存値は書き換えない)。'*' と非 ASCII が同じラベルにあるものや、ホスト名にできないものは null。
+  const NON_ASCII = /[^\x00-\x7f]/;
+  function toAsciiHost(host) {
+    if (!NON_ASCII.test(host)) return host;
+    const labels = host.split(/[.。．｡]/).map((label) => {
+      if (!NON_ASCII.test(label)) return label;
+      if (label.includes("*")) return null;
+      try { return new URL(`http://${label}.invalid`).hostname.slice(0, -".invalid".length); } catch (_e) { return null; }
+    });
+    return labels.includes(null) ? null : labels.join(".");
+  }
+  function toAsciiRule(pattern) {
+    // '*' の無い URL 規則は new URL() が Punycode 化する (ポートや ?/# が直後にあっても扱える)
+    if (pattern.includes("://") && !pattern.includes("*")) return pattern;
+    const [, scheme = "", host, rest] = /^([^/]*:\/\/)?([^/]*)([\s\S]*)$/.exec(pattern);
+    const ascii = toAsciiHost(host);
+    return ascii === null ? null : scheme + ascii + rest;
+  }
+
+  function autoBlacklistPatternMatches(url, rawPattern) {
+    const pattern = toAsciiRule(rawPattern);
+    if (pattern === null) return false;
     if (pattern.includes("://")) {
       if (pattern.includes("*")) return globMatches(url.href, pattern, false);
       try {
@@ -219,6 +256,39 @@
     if (!pathPattern) return true;
     const actualPath = url.pathname + url.search + url.hash;
     return globMatches(actualPath, pathPattern, !pathPattern.includes("*"));
+  }
+
+  // 無関係な 2 つの URL の両方に当たる規則は、すべてのサイトを止める (http / https それぞれで確かめる)。
+  const MATCH_ALL_PROBES = ["https:", "http:"].map((scheme) =>
+    [`${scheme}//probe-a.invalid/x`, `${scheme}//probe-b.test/`]);
+  function blacklistRuleProblem(rule) {
+    const ascii = toAsciiRule(rule);
+    if (ascii === null) return "invalid";
+    if (MATCH_ALL_PROBES.some((pair) => pair.every((url) => autoBlacklistPatternMatches(new URL(url), rule)))) return "all";
+    if (ascii.includes("://")) {
+      if (ascii.includes("*")) return /\s/.test(ascii) ? "invalid" : "";
+      try { new URL(ascii); return ""; } catch (_e) { return "invalid"; }
+    }
+    const host = ascii.split("/")[0];
+    if (!host) return "invalid";
+    if (/^[^[]*:/.test(host)) return "port";
+    return /[\s#<>?@\\^|%]/.test(host) ? "invalid" : "";
+  }
+
+  // 入力の行ごとの問題。dropped の行は normalize で保存されない (呼び出し側は入力を書き戻さない)。
+  function inspectAutoTranslateBlacklist(text) {
+    const issues = [];
+    const seen = new Set();
+    String(text).split(/\r?\n/).forEach((raw, index) => {
+      const rule = raw.trim();
+      if (!rule) return;
+      const dropped = rule.length > AUTO_BLACKLIST_MAX_PATTERN_CHARS ? "tooLong"
+        : !seen.has(rule) && seen.size >= AUTO_BLACKLIST_MAX_ENTRIES ? "limit" : "";
+      if (!dropped) seen.add(rule);
+      const reason = dropped || blacklistRuleProblem(rule);
+      if (reason) issues.push({ line: index + 1, rule, reason, dropped: Boolean(dropped) });
+    });
+    return issues;
   }
 
   function matchingAutoTranslatePatterns(urlValue, value) {
@@ -255,6 +325,8 @@
     matches: autoTranslateBlacklistMatches,
     sitePattern: autoTranslateSitePattern,
     toggleSite: toggleAutoTranslateSite,
+    inspect: inspectAutoTranslateBlacklist,
+    maxEntries: AUTO_BLACKLIST_MAX_ENTRIES,
   });
 
   // ---- 設定スキーマ ----
@@ -549,8 +621,8 @@
     const message = String(res.message || "").toLowerCase();
     return message.includes("context_length") || message.includes("context length") ||
       message.includes("maximum context") || message.includes("too large") ||
-      message.includes("too long") || message.includes("request entity too large") ||
-      message.includes("reduce the length") || message.includes("string too long");
+      message.includes("too long") ||
+      message.includes("reduce the length");
   }
 
   function translationCacheKey(scope, settings, promptVersion, text, context) {

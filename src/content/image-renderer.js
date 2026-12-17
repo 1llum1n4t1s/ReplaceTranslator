@@ -165,15 +165,6 @@
     return createImageBitmap(new Blob([u8], { type: mime || "image/png" }));
   }
 
-  function roundRectPath(ctx, x, y, w, h, r) {
-    if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); return; }
-    ctx.beginPath();
-    ctx.moveTo(x + r, y);
-    ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r);
-    ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r);
-    ctx.closePath();
-  }
-
   // renderInpaint が描画前に object-fit 描画域 (fitDrawRect の戻り) を入れる。ringStats が contain の
   // レターボックス透明画素をサンプリングから除外するのに使う (null=全面=恒等)。renderInpaint の描画区間は
   // await を挟まない同期処理なので、set→使用→finally で null クリアまで他の renderInpaint と競合しない。
@@ -235,37 +226,38 @@
 
   // font-sizeのemではなく実際の文字面を測り、英字とCJKのベースライン差も含めて中央を合わせる。
   function canvasLineMetrics(ctx, lines, fontSize) {
-    let ascent = 0, descent = 0;
+    let ascent = 0, descent = 0, width = 0;
     for (const line of lines) {
       const metrics = ctx.measureText(line || "Mg");
+      if (line) width = Math.max(width, metrics.width); // 空行の代替文字 "Mg" は幅に数えない
       ascent = Math.max(ascent, Number(metrics.actualBoundingBoxAscent) || 0);
       descent = Math.max(descent, Number(metrics.actualBoundingBoxDescent) || 0);
     }
     if (ascent + descent <= 0) { ascent = fontSize * 0.8; descent = fontSize * 0.2; }
     const lineHeight = Math.max(fontSize * 1.18, ascent + descent);
-    return { ascent, descent, lineHeight, height: ascent + descent + Math.max(0, lines.length - 1) * lineHeight };
+    return { ascent, descent, lineHeight, width, height: ascent + descent + Math.max(0, lines.length - 1) * lineHeight };
   }
 
   // 枠 (innerW×innerH) に収まる最大フォント(px)と折り返し行を二分探索で求める (canvas 版 fitFontSize)。
   function fitCanvasFont(ctx, text, innerW, innerH, family, minFs = MIN_IMAGE_FONT_SIZE, maxFs = innerH) {
     const minimum = Math.max(1, Math.ceil(minFs));
     let lo = minimum, hi = Math.max(minimum, Math.floor(maxFs)), best = minimum;
-    ctx.font = `600 ${minimum}px ${family}`;
-    let bestLines = wrapCanvasText(ctx, text, innerW);
+    let bestLines = null;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
       ctx.font = `600 ${mid}px ${family}`;
       const lines = wrapCanvasText(ctx, text, innerW);
-      const fits = canvasLineMetrics(ctx, lines, mid).height <= innerH && lines.every((l) => ctx.measureText(l).width <= innerW);
-      if (fits) { best = mid; bestLines = lines; lo = mid + 1; } else hi = mid - 1;
+      const metrics = canvasLineMetrics(ctx, lines, mid);
+      if (metrics.height <= innerH && metrics.width <= innerW) { best = mid; bestLines = lines; lo = mid + 1; } else hi = mid - 1;
+    }
+    if (!bestLines) { // どのサイズも収まらないときは最小サイズで折り返す
+      ctx.font = `600 ${minimum}px ${family}`;
+      bestLines = wrapCanvasText(ctx, text, innerW);
     }
     return { fontSize: best, lines: bestLines };
   }
 
   const CANVAS_FONT = 'system-ui, -apple-system, "Segoe UI", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", sans-serif';
-
-  // 焼き込みフォント問題の切り分け用ログ。既定は完全無音。ページ console で localStorage.__rt_debug を立てると出る。
-  // 例: localStorage.setItem("__rt_debug","1") → 再翻訳すると [rt-img] 経路/解像度/各 block の font を出力。
 
   // Phase 2: 平坦背景のとき box(+余白)内で背景色と差のある画素=文字インクの外接矩形を求め、
   // 「ink 外接 ∪ 元 box」(縮めず広げるのみ)へ消去域を補正する。LLM/OCR の右ズレ box が行頭グリフを
@@ -308,8 +300,10 @@
     const uey = Math.max(y + h, iey);
     // 消去域はunionのまま保持し、文字の配置・サイズには余白を含まないinkを使う。
     const inkX = Math.max(x - maxExtend, sx + minx), inkRight = Math.min(x + w + maxExtend, sx + maxx + step);
-    return { x: ux, y: uy, w: Math.max(2, uex - ux), h: Math.max(2, uey - uy),
-      ink: { x: inkX, y: sy + miny, w: Math.max(2, inkRight - inkX), h: Math.max(2, maxy - miny + step) } };
+    // インクが左右の伸ばし上限より外だけにあると交差が空になる。そのときは文字の配置を元の枠に戻す。
+    const ink = inkRight <= inkX ? { x, y, w, h }
+      : { x: inkX, y: sy + miny, w: Math.max(2, inkRight - inkX), h: Math.max(2, maxy - miny + step) };
+    return { x: ux, y: uy, w: Math.max(2, uex - ux), h: Math.max(2, uey - uy), ink };
   }
 
   // ===== 行間ストリップ埋め (症状: 段落の行間に原文の黒帯が残る) =====
@@ -343,16 +337,19 @@
     return { x0: x, y0: y, x1: x + w, y1: y + h, w, h, color: st.color };
   }
 
-  // 隣接 2 box が「同一段落の連続行」か (全 AND)。段組/別色/別段落/ロゴ↔本文の誤連結を弾く。
-  function shouldLinkRows(prev, cur) {
+  // 隣接 2 box の形が「同一段落の連続行」か (全 AND)。段組/別段落/ロゴ↔本文の誤連結を弾く。色は呼び出し側で判定する。
+  function rowsStacked(prev, cur) {
     const overlapX = Math.min(prev.x1, cur.x1) - Math.max(prev.x0, cur.x0);
     const lineRef = Math.max(prev.h, cur.h);
     const gap = cur.y0 - prev.y1;
     const hRatio = cur.h / prev.h;
-    return colorDist(prev.color, cur.color) < 40 &&    // 同色背景のみ (別パネル/別背景境界を塗らない)
-      overlapX > 0.5 * Math.min(prev.w, cur.w) &&      // x が半分以上重なる=同一カラム (段組を弾く)
+    return overlapX > 0.5 * Math.min(prev.w, cur.w) && // x が半分以上重なる=同一カラム (段組を弾く)
       hRatio > 0.5 && hRatio < 2.0 &&                  // 高さ近似 (見出し↔本文・ロゴ↔本文を弾く)
       gap > 0 && gap < 0.7 * lineRef;                  // 行間相当の隙間のみ (段落境界の広い余白を塗らない)
+  }
+
+  function shouldLinkRows(prev, cur) {
+    return colorDist(prev.color, cur.color) < 40 && rowsStacked(prev, cur); // 同色背景のみ (別パネル/別背景境界を塗らない)
   }
 
   // flat 同色の隣接行ペアの行間だけを背景色で 1 回 fill。renderInpaint の per-block ループ直前に呼ぶ。
@@ -411,15 +408,8 @@
 
   // shouldLinkRows と同条件だが、色一致は「両方 flat」のときだけ要求 (textured 段落も同段落として連結し pitch を測る)。
   function shouldLinkRowsPitch(prev, cur) {
-    const overlapX = Math.min(prev.x1, cur.x1) - Math.max(prev.x0, cur.x0);
-    const lineRef = Math.max(prev.h, cur.h);
-    const gap = cur.y0 - prev.y1;
-    const hRatio = cur.h / prev.h;
     const colorOk = (prev.flat && cur.flat) ? colorDist(prev.color, cur.color) < 40 : true;
-    return colorOk &&
-      overlapX > 0.5 * Math.min(prev.w, cur.w) &&
-      hRatio > 0.5 && hRatio < 2.0 &&
-      gap > 0 && gap < 0.7 * lineRef;
+    return colorOk && rowsStacked(prev, cur);
   }
 
   // 同カラム(x 重なり)で最も近い行との cy 実測間隔を「真上・真下の両方向」で測り、近い側を返す。隣が無ければ Infinity。
@@ -500,6 +490,11 @@
       // --- pitch (行送り) を決める ---
       const pitch = groupPitch(group);
       if (!(pitch > 0)) continue; // 異常値はグループ全体を個別 fit へ委譲 (fonts は 0 のまま)
+      if (!group.some(it => it.pb.flat)) { // 全行 textured なら原文の計測を省いて個別 fit へ委譲
+        for (const it of group) it.blk.__rtEffInnerW = 0;
+        dbg("group", "lines=" + group.length, "textured-skip");
+        continue;
+      }
       // 単独行は box.h から直接 font を復元 (tight な det/visible-glyph box は font の ~0.75 倍に痩せるため
       // H_TO_FONT で戻す)。複数行は cy 間隔 (pitch=行送り) が原文サイズの直接信号なので pitch*PITCH_TO_FONT を保つ。
       const isSingle = group.length < 2;
@@ -511,6 +506,9 @@
       if (measured.length) targetFont = median(measured);
       targetFont = Math.max(minFont, targetFont);
       dbg("group", "lines=" + group.length, "single=" + isSingle, "pitch=" + Math.round(pitch), "target=" + targetFont);
+      // グループ内の左端・右端のばらつき (複数行の左右寄せ判定用)
+      const spread = (values) => Math.max(...values) - Math.min(...values);
+      const leftSpread = spread(group.map(row => row.pb.x0)), rightSpread = spread(group.map(row => row.pb.x1));
       // --- 各 block にガード + 上限 + 折返し縮小を適用 ---
       for (const it of group) {
         const pb = it.pb, trans = it.blk.translation;
@@ -534,8 +532,6 @@
             effInnerW = Math.min(innerW + hw.l, pb.x1);
           } else effInnerW = Math.min(innerW + 2 * Math.min(hw.l, hw.r), W * 0.96);
         } else if (group.length > 1) {
-          const leftSpread = Math.max(...group.map(row => row.pb.x0)) - Math.min(...group.map(row => row.pb.x0));
-          const rightSpread = Math.max(...group.map(row => row.pb.x1)) - Math.min(...group.map(row => row.pb.x1));
           if (leftSpread + scale < rightSpread) it.blk.__rtTextAlign = "left";
           else if (rightSpread + scale < leftSpread) it.blk.__rtTextAlign = "right";
         }
@@ -553,9 +549,8 @@
         ctx.font = `600 ${font}px ${CANVAS_FONT}`;
         const wrapped = wrapCanvasText(ctx, trans, effInnerW);
         const vBudget = (it.avail !== Infinity) ? it.avail * availClamp : h * 2.4;
-        const tooWide = wrapped.some((l) => ctx.measureText(l).width > effInnerW);
-        const tooTall = canvasLineMetrics(ctx, wrapped, font).height > vBudget;
-        if (tooWide || tooTall) {
+        const wrappedMetrics = canvasLineMetrics(ctx, wrapped, font);
+        if (wrappedMetrics.width > effInnerW || wrappedMetrics.height > vBudget) {
           const fit = fitCanvasFont(ctx, trans, effInnerW, vBudget, CANVAS_FONT, minFont, font);
           font = Math.min(font, fit.fontSize);
         }
@@ -577,13 +572,13 @@
       Math.max(h * 0.84, minFont), CANVAS_FONT, minFont, ABS_MAX * scale).fontSize);
     ctx.font = `600 ${fontSize}px ${CANVAS_FONT}`;
     let lines = wrapCanvasText(ctx, blk.translation, effW);
-    const lineWidths = lines.map(line => ctx.measureText(line).width);
-    if (lineWidths.some(width => width > effW)) {
-      effW = Math.min(bounds.x1 - bounds.x0, Math.max(effW, ...lineWidths));
+    let metrics = canvasLineMetrics(ctx, lines, fontSize);
+    if (metrics.width > effW) {
+      effW = Math.min(bounds.x1 - bounds.x0, Math.max(effW, metrics.width));
       lines = wrapCanvasText(ctx, blk.translation, effW);
+      metrics = canvasLineMetrics(ctx, lines, fontSize);
     }
-    const metrics = canvasLineMetrics(ctx, lines, fontSize);
-    const textWidth = Math.max(0, ...lines.map(line => ctx.measureText(line).width));
+    const textWidth = metrics.width;
     const center = (value, start, end, extent) => extent >= end - start ? (start + end) / 2
       : Math.max(start + extent / 2, Math.min(end - extent / 2, value));
     const align = blk.__rtTextAlign || "center";
@@ -618,7 +613,8 @@
       const top = layout ? Math.min(y, layout.cy - layout.metrics.height / 2 - 2) : y;
       const right = layout ? Math.max(x + w, layout.cx + layout.width / 2 + 2) : x + w;
       const bottom = layout ? Math.max(y + h, layout.cy + layout.metrics.height / 2 + 2) : y + h;
-      roundRectPath(ctx, left, top, right - left, bottom - top, Math.min(6, h * 0.2));
+      ctx.beginPath();
+      ctx.roundRect(left, top, right - left, bottom - top, Math.min(6, h * 0.2));
       ctx.fill();
     }
   }
@@ -643,8 +639,6 @@
 
   const INPAINT_MAX_SIDE = 4096; // 巨大画像で canvas メモリが膨らむのを抑える長辺上限
 
-  // 非同期描画(decode)中に復元(imgRunId++)や別画像への差替が起きたかを判定する。stale なら append を中止し、
-  // 取り残しオーバーレイの発生を防ぐ (translateImg の初期チェックは await の前なので、await 後にもう一度確認する)。
   // object-fit:cover/contain を canvas 上で再現する描画先矩形 (canvas px)。
   // 元画像(全体)をこの矩形へ drawImage(9引数) すると、その object-fit の表示クロップ/レターボックスを複製できる。
   // fill/none/その他は全面 (= 現行と同一の恒等描画)。これで cover の X 画像等でも歪まず原文消去できる。
@@ -740,7 +734,6 @@
       let fitBlocks = remapBlocksToFit(blocks, fr, W, H); // block 座標も同変換。cover で見切れた分は除外 (恒等時は元配列のまま)
       if (fitBlocks !== blocks) fitBlocks = fitBlocks.filter(blockInView);
       dbg("inpaint", W + "x" + H, "scale=" + scale.toFixed(2), "fit=" + objFit, "disp=" + Math.round(rect.width) + "x" + Math.round(rect.height), "blocks=" + fitBlocks.length);
-      // 段落の行間に残る原文黒帯を先に消す (flat 同色の隣接行の隙間だけを連結 fill)。失敗は従来挙動へ。
       let groupFonts = [];
       try { groupFonts = computeGroupFonts(ctx, fitBlocks, W, H, scale); } catch (_e) { groupFonts = []; }
       fitBlocks.forEach((blk, i) => {
@@ -749,6 +742,7 @@
       });
       const bounds = imageContentBounds(W, H);
       ctx.save(); ctx.beginPath(); ctx.rect(bounds.x0, bounds.y0, bounds.x1 - bounds.x0, bounds.y1 - bounds.y0); ctx.clip();
+      // 段落の行間に残る原文黒帯を先に消す (flat 同色の隣接行の隙間だけを連結 fill)。失敗は従来挙動へ。
       // fillInterlineStrips (flatBoxOf) は上の computeGroupFonts が塗りつぶし前に測った blk.__rtBackground を再利用する。
       // 順序 (計測 → 塗りつぶし) を入れ替えると、塗った後の画素を背景として読むことになるので注意。
       try { fillInterlineStrips(ctx, fitBlocks, W, H); } catch (_e) { /* 失敗時は per-block fill のみ */ }

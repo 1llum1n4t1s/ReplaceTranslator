@@ -19,7 +19,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
 
   // 線画アイコン (popup.css の .ico: stroke 1.5・16px・currentColor)。innerHTML を使わず createElementNS で組む。
   const ICON_CHECK = "M3.5 8.5l3 3 6-6.5";
-  const ICON_ARROW_RIGHT = "M2.5 8h11M9.5 4l4 4-4 4";
+  const ICON_CHEVRON = "M4 6l4 4 4-4";
   function svgIcon(pathData) {
     const NS = "http://www.w3.org/2000/svg";
     const svg = document.createElementNS(NS, "svg");
@@ -53,6 +53,8 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     ink.style.transform = `translateX(${tabEl.offsetLeft}px) scaleX(${tabEl.offsetWidth})`;
   }
   function switchTab(name) {
+    popupSession.tab = name;
+    rememberPopup();
     document.querySelectorAll(".tab").forEach((t) => {
       const active = t.dataset.tab === name;
       t.classList.toggle("is-active", active);
@@ -78,7 +80,18 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     if (next < 0) return;
     e.preventDefault();
     tabs[next].focus();
+    tabChosen = true;
     switchTab(tabs[next].dataset.tab);
+  }
+  // radiogroup の矢印キー (APG): 前後の項目へ焦点を移して選択する (端は反対側へ循環)。順序は画面の並び。
+  const RADIO_STEP = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 };
+  function onRadioKeydown(e, selector) {
+    if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey || !Object.hasOwn(RADIO_STEP, e.key)) return;
+    e.preventDefault();
+    const items = [...document.querySelectorAll(selector)];
+    const next = items[(items.indexOf(e.currentTarget) + RADIO_STEP[e.key] + items.length) % items.length];
+    next.focus();
+    next.click();
   }
 
   function option(value, label) {
@@ -100,37 +113,100 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   // 入力欄は再生成しない (blur 自動保存中に値が消えないようにするため)。
   const providerCards = new Map(Providers.ids.map((id) => {
     const card = document.querySelector(`.provider-card[data-provider="${id}"]`);
-    return [id, { card, head: card?.querySelector(".pc-head"), badge: card?.querySelector("[data-badge]"),
-      body: card?.querySelector(".pc-body") }];
+    const head = card?.querySelector(".pc-head");
+    const body = card?.querySelector(".pc-body");
+    if (!card) return [id, {}];
+    // 使うサービスを変えずにキー欄とモデルを開くボタン (ラジオの button には入れ子にできないので兄弟にする)
+    const row = document.createElement("div");
+    row.className = "pc-row";
+    const expand = document.createElement("button");
+    expand.type = "button";
+    expand.className = "pc-expand";
+    expand.dataset.provider = id;
+    expand.appendChild(svgIcon(ICON_CHEVRON));
+    card.insertBefore(row, head);
+    row.append(head, expand);
+    // キーの確認状態 (保存しただけ / 一覧を取得できた / 取得できなかった)
+    const keyState = document.createElement("div");
+    keyState.className = "pc-verify hidden";
+    body.appendChild(keyState);
+    return [id, { card, head, expand, keyState, badge: card.querySelector("[data-badge]"), body }];
   }));
+  // 開いているカードは 1 枚だけ。null は使用中のサービスを開く
+  let openProviderId = null;
+  const shownProvider = () => openProviderId || state.settings.provider;
+  // モデル一覧の取得にキーが要らないサービスは、取得できてもキーの確認にならない
+  const KEY_UNCHECKABLE = new Set(["openrouter", "fugu"]);
+  const KEY_STATE_TEXT = {
+    saved: ["keyStateSaved", "Key saved, not yet checked. Refresh the model list to check it."],
+    uncheckable: ["keyStateUncheckable", "Key saved. The model list cannot confirm the key for this service."],
+    ok: ["keyStateVerified", "Checked: the model list was fetched with the saved key."],
+    failed: ["keyStateFailed", "Key saved, but it could not be checked. Check the connection and the key, then refresh the model list."],
+    rejected: ["keyStateRejected", "Key saved, but the service refused it. The key may be invalid or lack permission."],
+  };
+  function renderKeyBadge(badge, status) {
+    badge.removeAttribute("role");
+    badge.removeAttribute("aria-label");
+    if (status === "ok") {
+      badge.className = "pi-badge ok";
+      badge.replaceChildren(svgIcon(ICON_CHECK));
+      badge.setAttribute("role", "img");
+      badge.setAttribute("aria-label", msg("badgeKeyVerified", "API key checked"));
+    } else if (status === "none") { badge.className = "pi-badge free"; badge.textContent = msg("badgeFree", "No key"); }
+    else if (status === "missing") { badge.className = "pi-badge warn"; badge.textContent = msg("badgeKeyRequired", "Key"); }
+    else if (status === "failed" || status === "rejected") { badge.className = "pi-badge warn"; badge.textContent = msg("badgeKeyUnchecked", "Unconfirmed"); }
+    else { badge.className = "pi-badge free"; badge.textContent = msg("badgeKeySaved", "Saved"); }
+  }
+  function keyStatus(id) {
+    if (Providers.get(id).requiresKey === false) return "none";
+    if (!(state.settings.apiKeys && state.settings.apiKeys[id])) return "missing";
+    return popupSession.verified[id] || (KEY_UNCHECKABLE.has(id) ? "uncheckable" : "saved");
+  }
   function renderProviderList() {
     const cur = state.settings.provider;
+    const shown = shownProvider();
     Providers.ids.forEach((id) => {
-      const { card, head, badge } = providerCards.get(id);
+      const { card, head, expand, keyState, badge } = providerCards.get(id);
       if (!card) return;
-      const p = Providers.get(id);
-      const requiresKey = p.requiresKey !== false;
-      const hasKey = Boolean(state.settings.apiKeys && state.settings.apiKeys[id]);
       const selected = id === cur;
+      const open = id === shown;
       card.classList.toggle("selected", selected);
-      if (head) head.setAttribute("aria-checked", selected ? "true" : "false");
+      card.classList.toggle("open", open);
+      head.setAttribute("aria-checked", selected ? "true" : "false");
+      head.tabIndex = selected ? 0 : -1; // roving tabindex: Tab で入れるのは使用中のラジオだけ
 
-      if (badge) {
-        badge.removeAttribute("role");
-        badge.removeAttribute("aria-label");
-        if (!requiresKey) { badge.className = "pi-badge free"; badge.textContent = msg("badgeFree", "No key"); }
-        else if (hasKey) { badge.className = "pi-badge ok"; badge.replaceChildren(svgIcon(ICON_CHECK)); badge.setAttribute("role", "img"); badge.setAttribute("aria-label", msg("badgeKeySet", "API key saved")); }
-        else { badge.className = "pi-badge warn"; badge.textContent = msg("badgeKeyRequired", "Key"); }
-      }
+      // 開いている使用中サービスには閉じる先が無いのでボタンを隠す
+      expand.classList.toggle("hidden", open && selected);
+      expand.setAttribute("aria-expanded", open ? "true" : "false");
+      const label = (open ? msg("providerClose", "Close the settings of {name}") : msg("providerOpen", "Open the key and models of {name} without switching"))
+        .replace("{name}", () => $(`pname-${id}`).textContent);
+      expand.title = label;
+      expand.setAttribute("aria-label", label);
+
+      const status = keyStatus(id);
+      const text = KEY_STATE_TEXT[status];
+      keyState.textContent = text ? msg(text[0], text[1]) : "";
+      keyState.classList.toggle("hidden", !text);
+      keyState.classList.toggle("is-warn", status === "failed" || status === "rejected");
+      if (badge) renderKeyBadge(badge, status);
     });
     placeModelRow();
   }
 
-  // モデル一覧 (#model-row) を選択中プロバイダのカード内 (アコーディオンの中) に移動する。
+  function toggleProviderCard(id) {
+    const reopen = id !== shownProvider();
+    openProviderId = reopen && id !== state.settings.provider ? id : null;
+    renderProviderList();
+    const { head, expand } = providerCards.get(id);
+    if (expand.classList.contains("hidden")) head.focus(); // 押したボタンが隠れるときは焦点をラジオへ
+    loadModels(false);
+  }
+
+  // モデル一覧 (#model-row) を開いているプロバイダのカード内 (アコーディオンの中) に移動する。
   // 「そのサービスのキー + モデル」を 1 枚のカードにまとめて見やすくするため。
   // 単一要素を appendChild で移すだけ (id 重複を避け、loadModels の参照 #model-list/#refresh-models も追従する)。
   function placeModelRow() {
-    const body = providerCards.get(state.settings.provider)?.body;
+    const body = providerCards.get(shownProvider())?.body;
     const row = $("model-row");
     if (body && row && row.parentElement !== body) body.appendChild(row);
   }
@@ -141,7 +217,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       return `${formatNumber(Number(value.slice("budget:".length)))} ${msg("effortTokenUnit", "tokens")}`;
     }
     const labels = {
-      none: ["effortNone", "None"], minimal: ["effortMinimal", "Minimal"], low: ["effortLow", "Low"],
+      none: ["effortNone", "Reasoning off"], minimal: ["effortMinimal", "Minimal"], low: ["effortLow", "Low"],
       medium: ["effortMedium", "Medium"], high: ["effortHigh", "High"], xhigh: ["effortXHigh", "Extra high"],
       max: ["effortMax", "Maximum"], default: ["effortDefault", "Provider default"],
     };
@@ -166,7 +242,9 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       return;
     }
     $("reasoning-effort-default").classList.add("hidden");
-    const selectableEfforts = profile.options.filter((effort) => effort !== profile.automatic);
+    // 推論OFF は自動値と同じでも明示して選べるようにする。
+    const selectableEfforts = profile.options.filter((effort) =>
+      effort !== profile.automatic || (effort === "none" && profile.options.length > 1));
     if (selectableEfforts.length === 0) {
       hideReasoningEffort();
       return;
@@ -186,12 +264,20 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   }
 
   function renderModelList(models, currentId) {
-    const providerId = state.settings.provider;
+    const providerId = shownProvider();
     const list = $("model-list");
+    // 選択のたびに一覧を作り直すので、一覧にあった焦点は同じモデルへ戻す (他へ移っていれば奪わない)
+    const focusedId = list.contains(document.activeElement) ? document.activeElement.dataset.id : null;
     list.replaceChildren();
     let maxCost = 0;
     let currentModelName = currentId;
+    models.forEach((m) => { if (m.name) modelNames.set(`${providerId}:${m.id}`, m.name); });
+    renderActiveService();
     models.forEach((m) => { if (m.price && m.price.total > maxCost) maxCost = m.price.total; });
+    // 価格を持つモデルがあるときだけ凡例を出す (バーと金額の意味)
+    const legend = $("model-price-legend");
+    legend.textContent = maxCost > 0 ? `USD ${msg("costPerMillionTitle", "per 1M tokens (in / out)")}` : "";
+    legend.classList.toggle("hidden", !(maxCost > 0));
     models.forEach((m) => {
       const item = document.createElement("button");
       item.type = "button";
@@ -200,6 +286,9 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       // 選択のたびに renderModelList が一覧を作り直すため、aria-checked もここで毎回確定する。
       item.setAttribute("role", "radio");
       item.setAttribute("aria-checked", m.id === currentId ? "true" : "false");
+      item.dataset.id = m.id;
+      item.tabIndex = m.id === currentId ? 0 : -1;
+      item.addEventListener("keydown", (e) => onRadioKeydown(e, "#model-list .model-item"));
 
       const name = document.createElement("span");
       name.className = "mi-name";
@@ -216,9 +305,11 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
         bar.className = "mi-bar";
         bar.style.width = `${maxCost > 0 ? Math.max(8, Math.round((m.price.total / maxCost) * 100)) : 8}%`;
         track.appendChild(bar);
-        cost.appendChild(track);
+        const price = document.createElement("span");
+        price.textContent = `$${m.price.input} / $${m.price.output}`;
+        cost.append(price, track);
         // 表示名を出しているときは実 ID も tooltip に併記する (API に渡る ID を確認できるように)
-        item.title = (m.name ? `${m.id}\n` : "") + `$${m.price.input} / $${m.price.output} per 1M tokens (in / out)`;
+        item.title = (m.name ? `${m.id}\n` : "") + `$${m.price.input} / $${m.price.output} ${msg("costPerMillionTitle", "per 1M tokens (in / out)")}`;
       } else {
         cost.textContent = msg("costUnknown", "—");
         item.title = (m.name ? `${m.id}\n` : "") + msg("costUnknownTitle", "Price unknown");
@@ -228,21 +319,26 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       item.addEventListener("click", () => {
         const models2 = { [providerId]: m.id };
         save({ models: models2 }, () => {
-          if (state.settings.provider === providerId) renderModelList(models, m.id);
+          if (shownProvider() === providerId) renderModelList(models, m.id);
         });
       });
       list.appendChild(item);
     });
+    const items = [...list.querySelectorAll(".model-item")];
+    if (items.length && !items.some((item) => item.tabIndex === 0)) items[0].tabIndex = 0;
+    if (focusedId !== null) items.find((item) => item.dataset.id === focusedId)?.focus();
     renderReasoningEffort(providerId, currentId, currentModelName);
   }
 
   function loadModels(force) {
-    const requested = state.settings.provider; // 応答到着までにプロバイダが変わる可能性があるため捕捉
+    const requested = shownProvider(); // 応答到着までにプロバイダが変わる可能性があるため捕捉
     const modelAtRequest = state.settings.models[requested];
+    const keyAtRequest = state.settings.apiKeys && state.settings.apiKeys[requested];
     const p = Providers.get(requested);
     const row = $("model-row");
     if (!p || p.batch === false) { // MyMemory 等はモデル概念なし
       $("model-list").replaceChildren();
+      $("model-price-legend").classList.add("hidden");
       hideReasoningEffort();
       row.dataset.provider = requested;
       row.classList.add("hidden");
@@ -257,6 +353,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       hideReasoningEffort();
       row.classList.add("hidden");
     }
+    if (force || row.dataset.provider !== requested) $("model-refresh-state").textContent = "";
     // 取得 (API 通信) は force のときだけ走る = 「キー入力後」と「更新ボタン押下時」。
     const btn = $("refresh-models");
     if (force && btn) { btn.disabled = true; btn.classList.add("is-spinning"); }
@@ -264,7 +361,19 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       { action: Actions.GET_MODELS, provider: requested, force: Boolean(force) },
       (res) => {
         if (force && btn) { btn.disabled = false; btn.classList.remove("is-spinning"); }
-        if (requested !== state.settings.provider) return; // 別プロバイダに切替済み → 古い応答は捨てる(誤モデル保存を防ぐ)
+        if (force) recordKeyCheck(requested, keyAtRequest, chrome.runtime.lastError ? null : res);
+        if (requested !== shownProvider()) return; // 別プロバイダに切替済み → 古い応答は捨てる(誤モデル保存を防ぐ)
+        if (force && (chrome.runtime.lastError || !res || !res.ok)) { // 応答なし: 表示中の一覧を残して失敗を出す
+          row.classList.remove("hidden");
+          $("model-refresh-state").textContent = msg("modelsRefreshFailed", "Could not refresh the model list.");
+          return;
+        }
+        // force の stale / error は取得の失敗。キー未設定の fallback (error なし) は失敗にしない。
+        if (force && (res.stale || res.error)) {
+          $("model-refresh-state").textContent = res.stale
+            ? msg("modelsRefreshStale", "Could not refresh the model list. Showing the previously fetched list.")
+            : msg("modelsRefreshBundled", "Could not refresh the model list. Showing the built-in list.");
+        }
         const models = (res && res.ok && res.models) ? res.models : [];
         ProviderApi.setReasoningModels(requested, models);
         // 更新で廃止モデルが移行した場合も、effortを実際の選択モデルへ保存する。
@@ -279,12 +388,25 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     );
   }
 
+  // 保存したキーで一覧を取得できたかを控える。通信失敗はキーの誤りと区別し、拒否は 401/403 だけ。
+  function recordKeyCheck(providerId, key, res) {
+    if (!key || key !== state.settings.apiKeys[providerId]) return; // 取得中にキーが変わった
+    let verdict = "";
+    if (!res || !res.ok || res.stale || res.error) verdict = res && (res.status === 401 || res.status === 403) ? "rejected" : "failed";
+    else if (!res.fallback && !KEY_UNCHECKABLE.has(providerId)) verdict = "ok";
+    if (!verdict) return;
+    popupSession.verified[providerId] = verdict;
+    rememberPopup();
+    renderProviderList();
+  }
+
   function updateKeyWarning() {
     const p = Providers.get(state.settings.provider);
     const requiresKey = !p || p.requiresKey !== false;
     const hasKey = !requiresKey || Boolean(state.settings.apiKeys && state.settings.apiKeys[state.settings.provider]);
     $("key-warning").classList.toggle("hidden", hasKey);
     $("translate").disabled = !hasKey;
+    $("status-retry").disabled = !hasKey; // 再試行も翻訳ボタンと同じ条件
     const supportsPrompt = p && p.batch !== false;
     $("translation-style").disabled = !supportsPrompt;
     // 言い換えはLLMのプロンプトで実現するため NMT では ON にさせない。ただし別PCから同期された ON を
@@ -294,10 +416,32 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     const custom = state.settings.translationStyle === "custom";
     $("custom-prompt-row").classList.toggle("hidden", !custom);
     $("custom-prompt").disabled = !supportsPrompt || !custom;
+    renderActiveService();
+  }
+
+  // ---- 翻訳タブ: 使用中のサービス / モデル ----
+  const modelNames = new Map(); // "provider:modelId" -> 公式表示名 (一覧を受け取るまではモデル ID を出す)
+  function renderActiveService() {
+    const id = state.settings.provider;
+    const p = Providers.get(id);
+    if (!p) return;
+    const model = p.batch === false ? "" : state.settings.models[id];
+    const service = $(`pname-${id}`).textContent || p.label; // API タブのカードと同じ名前
+    const name = model ? `${service} / ${modelNames.get(`${id}:${model}`) || model}` : service;
+    $("active-service-name").textContent = msg("activeService", "In use: {service}").replace("{service}", () => name);
+    $("active-service").classList.remove("hidden");
+    $("active-service-note").classList.toggle("hidden", p.batch !== false);
+    // キー未設定の警告には API 設定への導線があるので、その間はこちらのボタンを出さない。
+    const missingKey = p.requiresKey !== false && !(state.settings.apiKeys && state.settings.apiKeys[id]);
+    $("active-service-change").classList.toggle("hidden", Boolean(missingKey));
   }
 
   function selectProvider(id) {
-    if (id === state.settings.provider) return;
+    if (id === state.settings.provider) {
+      if (shownProvider() !== id) toggleProviderCard(id); // 別のカードを開いていたら使用中へ戻す
+      return;
+    }
+    openProviderId = null;
     save({ provider: id }, () => {
       renderProviderList();
       updateKeyWarning();
@@ -332,25 +476,65 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     window.clearTimeout(mark._t);
     mark._t = window.setTimeout(() => mark.classList.remove("is-saved"), 1300); // 一瞬出して自動で消す
   }
+  // popup は外側クリックで閉じ、blur を経ないことがあるので、入力が止まった時点でも保存する。
+  const AUTOSAVE_DELAY_MS = 1000;
+  const autosaveFlushers = []; // pagehide で未保存分を送る
+  // saved: 保存済みの値 / toPatch: 保存する差分 / onSaved: 保存成功のたび /
+  // onSettle: 欄を離れて保存値が確定したとき / onLeaveChanged: 値を変えて欄を離れたとき 1 回。
+  function bindAutosave(id, { saved, toPatch, onSaved, onSettle, onLeaveChanged, onInput }) {
+    const input = $(id);
+    let timer = null, sending = null, changed = false;
+    // 入力中の欄は draft のままにして、保存値 (trim 後) を書き戻させない。
+    const settle = () => {
+      settingsDrafts.delete(id);
+      if (onSettle) onSettle(input);
+    };
+    const commit = (leaving) => {
+      window.clearTimeout(timer);
+      // 入力されていない欄は保存しない (反映前の空欄で保存済みの値を空文字に上書きしない)
+      if (!settingsDrafts.has(id)) return sending ? sending.promise : Promise.resolve(true);
+      const value = input.value, trimmed = value.trim();
+      if (sending && sending.trimmed === trimmed) return sending.promise;
+      if (trimmed === saved()) { // 変化なしは保存もチェック表示もしない
+        if (leaving) settle();
+        return Promise.resolve(true);
+      }
+      changed = true;
+      const promise = save(toPatch(value), () => {
+        if (input.value === value && document.activeElement !== input) settle();
+        if (onSaved) onSaved();
+      });
+      sending = { trimmed, promise };
+      promise.then(() => { if (sending && sending.promise === promise) sending = null; });
+      return promise;
+    };
+    input.addEventListener("input", () => {
+      if (onInput) onInput();
+      settingsDrafts.add(id);
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => commit(false), AUTOSAVE_DELAY_MS);
+    });
+    input.addEventListener("blur", () => commit(true).then((ok) => {
+      if (ok && changed) { changed = false; onLeaveChanged(); }
+    }));
+    autosaveFlushers.push(() => commit(false));
+  }
   function bindKeyAutosave() {
     Providers.ids.forEach((provider) => {
       const elId = `key-${provider}`;
-      const inp = $(elId);
-      if (!inp) return;
-      inp.addEventListener("input", () => settingsDrafts.add(elId));
-      inp.addEventListener("blur", () => {
-        // 入力されていない欄は保存しない (反映前の空欄で保存済みキーを空文字に上書きしない)
-        if (!settingsDrafts.has(elId)) return;
-        const val = inp.value.trim();
-        const cur = (state.settings.apiKeys && state.settings.apiKeys[provider]) || "";
-        if (val === cur) { settingsDrafts.delete(elId); return; } // 変化なしは保存もチェック表示もしない
-        save({ apiKeys: { [provider]: val } }, () => {
-          if (inp.value.trim() === val) settingsDrafts.delete(elId);
+      if (!$(elId)) return;
+      bindAutosave(elId, {
+        saved: () => (state.settings.apiKeys && state.settings.apiKeys[provider]) || "",
+        toPatch: (value) => ({ apiKeys: { [provider]: value.trim() } }),
+        onSaved: () => {
           flashSaved(elId);
           renderProviderList();
           updateKeyWarning();
-          if (provider === state.settings.provider) loadModels(true); // 選択中サービスのキー変更時は最新モデルを取得
-        });
+        },
+        // 書き換えたキーは未確認 (保存の応答前に閉じても古い確認結果を残さない)
+        onInput: () => forgetKeyCheck(provider),
+        // 途中の文字列で取得しないよう、モデル一覧は欄を離れてから取得する (開いているサービスのキー変更時)。
+        onLeaveChanged: () => { if (provider === shownProvider()) loadModels(true); },
       });
     });
   }
@@ -405,6 +589,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     if (!settingsDrafts.has("auto-translate-blacklist")) {
       blacklistBaseline = AutoTranslateBlacklist.normalize(state.settings.autoTranslateBlacklist);
       $("auto-translate-blacklist").value = blacklistBaseline.join("\n");
+      renderBlacklistIssues();
     }
     renderProviderList();
     $("qt-source").value = state.settings.quickSourceLang;
@@ -449,7 +634,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   }
   function reportSaveFailure(area) {
     if (area === "blacklist") return;
-    if (area === "translate") setStatus(saveFailedText());
+    if (area === "translate") setStatus(saveFailedText(), "failed");
     else setSaveState(area, saveFailedText(), true);
   }
   function clearSaveFailure(area) {
@@ -538,25 +723,68 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     if (blacklistSaveTimer) { window.clearTimeout(blacklistSaveTimer); blacklistSaveTimer = null; }
     const input = $("auto-translate-blacklist");
     const submittedText = input.value;
+    // 保存されない行がある間は、入力を消さないよう正規化後の表示へ書き戻さない
+    const dropped = renderBlacklistIssues();
     const submitted = AutoTranslateBlacklist.normalize(input.value);
     const before = new Set(blacklistBaseline), after = new Set(submitted);
     const autoTranslateBlacklistChanges = {
       add: submitted.filter(rule => !before.has(rule)), remove: blacklistBaseline.filter(rule => !after.has(rule)),
     };
-    $("blacklist-save-state").textContent = msg("blacklistSaving", "Saving…");
+    setBlacklistState(msg("blacklistSaving", "Saving…"), "pending");
     const saved = await save({ autoTranslateBlacklistChanges }, () => {
       // blur後だけ正規化済みの表示へ揃える。入力中はカーソル位置を動かさない。
-      if (document.activeElement !== input && input.value === submittedText) {
+      if (!dropped && document.activeElement !== input && input.value === submittedText) {
         settingsDrafts.delete("auto-translate-blacklist");
         blacklistBaseline = AutoTranslateBlacklist.normalize(state.settings.autoTranslateBlacklist);
         input.value = blacklistBaseline.join("\n");
+        renderBlacklistIssues(); // 書き直しで行番号が詰まる
       } else {
         blacklistBaseline = submitted;
       }
-      $("blacklist-save-state").textContent = msg("blacklistSaved", "Saved");
+      setBlacklistState(msg("blacklistSaved", "Saved"));
     });
-    if (!saved) $("blacklist-save-state").textContent = saveFailedText();
+    if (!saved) setBlacklistState(saveFailedText(), "error");
     return saved;
+  }
+
+  // 除外リストの行ごとの警告 (どの行にも一致しない・全サイトが止まる・保存されない)。保存されない行があれば true。
+  const BLACKLIST_ISSUE_TEXT = {
+    invalid: ["blacklistIssueInvalid", "Line {line} “{rule}”: matches no site. Check the spelling."],
+    port: ["blacklistIssuePort", "Line {line} “{rule}”: matches no site. A port number (:) cannot be used."],
+    all: ["blacklistIssueAll", "Line {line} “{rule}”: stops auto-translate on every site."],
+    tooLong: ["blacklistIssueTooLong", "Line {line} “{rule}”: not saved. It is longer than 1,000 characters."],
+    limit: ["blacklistIssueLimit", "Line {line} “{rule}”: not saved. Up to 500 rules can be saved."],
+  };
+  function renderBlacklistIssues() {
+    const input = $("auto-translate-blacklist");
+    const issues = AutoTranslateBlacklist.inspect(input.value);
+    const list = $("blacklist-issues");
+    list.replaceChildren();
+    issues.slice(0, 5).forEach(({ line, rule, reason }) => {
+      const item = document.createElement("li");
+      const [key, fallback] = BLACKLIST_ISSUE_TEXT[reason];
+      const shown = rule.length > 40 ? `${rule.slice(0, 40)}…` : rule;
+      item.textContent = msg(key, fallback).replace("{line}", () => formatNumber(line)).replace("{rule}", () => shown);
+      list.appendChild(item);
+    });
+    if (issues.length > 5) {
+      const more = document.createElement("li");
+      more.textContent = msg("blacklistIssueMore", "{count} more lines to check").replace("{count}", () => formatNumber(issues.length - 5));
+      list.appendChild(more);
+    }
+    list.classList.toggle("hidden", issues.length === 0);
+    input.setAttribute("aria-invalid", issues.some((issue) => issue.reason !== "all") ? "true" : "false");
+    return issues.some((issue) => issue.dropped);
+  }
+
+  // 除外リストの状態表示。成功の文言は数秒で消し、失敗と保存中は残す。
+  let blacklistStateTimer = 0;
+  function setBlacklistState(text, tone) {
+    const el = $("blacklist-save-state");
+    window.clearTimeout(blacklistStateTimer);
+    el.classList.toggle("is-error", tone === "error");
+    el.textContent = text;
+    if (!tone) blacklistStateTimer = window.setTimeout(() => { el.textContent = ""; }, 4000);
   }
 
   async function addCurrentSiteToBlacklist() {
@@ -569,31 +797,129 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       const tab = await getActiveTab();
       const site = AutoTranslateBlacklist.sitePattern(tab && tab.url);
       if (!site) {
-        $("blacklist-save-state").textContent = msg("blacklistCurrentSiteUnavailable", "This page cannot be added");
+        setBlacklistState(msg("blacklistCurrentSiteUnavailable", "Only http and https pages can be added"), "error");
         return false;
       }
 
       const input = $("auto-translate-blacklist");
       const current = AutoTranslateBlacklist.normalize(input.value);
       if (current.includes(site)) {
-        $("blacklist-save-state").textContent = msg("blacklistCurrentSiteAdded", "Current site added");
+        setBlacklistState(msg("blacklistCurrentSiteAdded", "Current site added"));
         return true;
       }
-      input.value = AutoTranslateBlacklist.normalize([...current, site]).join("\n");
+      if (current.length >= AutoTranslateBlacklist.maxEntries) {
+        setBlacklistState(msg("blacklistFull", "The list is full (500 rules). Delete a line first."), "error");
+        return false;
+      }
+      // 入力中の行 (無効な行も) は残して末尾へ足す
+      const kept = input.value.replace(/\s+$/, "");
+      input.value = kept ? `${kept}\n${site}` : site;
       settingsDrafts.add("auto-translate-blacklist");
       const saved = await saveBlacklist();
-      if (saved) $("blacklist-save-state").textContent = msg("blacklistCurrentSiteAdded", "Current site added");
+      if (saved) setBlacklistState(msg("blacklistCurrentSiteAdded", "Current site added"));
       return saved;
     } finally {
       button.disabled = false;
     }
   }
 
+  // 翻訳の開始・中止・復元のたびに進め、後から解けた古い開始が中止を上書きしないようにする
+  let translateSeq = 0;
+  // 自動翻訳トグルに合わせて現在のページを翻訳する / 原文へ戻す
+  function applyAutoTranslate(on, tabId) {
+    const seq = ++translateSeq;
+    setStatus(on ? msg("statusStarting", "Starting…") : "", on ? "busy" : undefined);
+    chrome.runtime.sendMessage({ action: on ? Actions.TRANSLATE_PAGE : Actions.RESTORE_PAGE, tabId }, (res) => {
+      if (!on || seq !== translateSeq) return;
+      if (!res || !res.ok) setStatus(injectErrorText(res), "error");
+      else if (res.blacklisted || res.autoTranslateDisabled || res.superseded) setStatus(""); // 進捗は届かない
+    });
+  }
+
+  // 永続キャッシュを OFF にした後、端末の保存分が消えたかを確かめて行の中で知らせる
+  async function reportCacheRemoval(turnedOff) {
+    const note = $("persistent-cache-status");
+    note.textContent = "";
+    if (!turnedOff) return;
+    let removed = false;
+    try {
+      const data = await chrome.storage.local.get(StorageKeys.PERSISTENT_TRANSLATION_CACHE);
+      removed = data[StorageKeys.PERSISTENT_TRANSLATION_CACHE] === undefined;
+    } catch (_e) { /* 確かめられないときは消したと言わない */ }
+    note.textContent = removed ? msg("cacheRemoved", "The saved translation cache was deleted.")
+      : msg("cacheRemoveUnconfirmed", "Could not confirm that the saved cache was deleted. Turn this on and off again.");
+  }
+
   async function getActiveTab() {
     const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
     return tab;
   }
-  const setStatus = (t) => { $("status").textContent = t || ""; };
+  // tone: "error" = 翻訳の失敗 (再試行ボタン付き) / "failed" = その他の失敗 / "busy" = 翻訳中 (中止ボタン付き) / 省略 = 通常表示。
+  // spoken = 読み上げる文言。件数の更新は件数なしを渡し、文言が変わらないので再読み上げしない。
+  const setStatus = (t, tone, spoken = t) => {
+    $("status").textContent = t || "";
+    if ($("status-announce").textContent !== (spoken || "")) $("status-announce").textContent = spoken || "";
+    $("status-box").classList.toggle("is-error", Boolean(t) && (tone === "error" || tone === "failed"));
+    $("status-retry").classList.toggle("hidden", tone !== "error");
+    $("status-cancel").classList.toggle("hidden", tone !== "busy");
+  };
+  // このタブが訳文か原文か。分からないとき ("") は出さない。同じ値では書き直さない (復元の案内を残す)。
+  let pageState = "";
+  let pageStateSeen = false; // 進捗が届いた後の問い合わせ応答は古いので使わない
+  function showPageState(value) {
+    pageStateSeen = true;
+    if (value === pageState) return;
+    pageState = value;
+    const line = $("page-state");
+    line.textContent = value === "translated" ? msg("pageStateTranslated", "This tab is showing the translation")
+      : value === "original" ? msg("pageStateOriginal", "This tab is showing the original text") : "";
+    line.classList.toggle("hidden", !value);
+  }
+  const translatingText = (count) => {
+    const label = msg("statusTranslating", "Translating…");
+    if (!count) return label;
+    return `${label} ${msg("statusReplaced", "{count} replaced").replace("{count}", formatNumber(count))}`;
+  };
+
+  let activeTabId = null; // 翻訳中の表示はこのタブの通知だけを使う
+  async function startPageTranslate() {
+    const seq = ++translateSeq;
+    const tab = await getActiveTab();
+    if (!tab || seq !== translateSeq) return;
+    activeTabId = tab.id;
+    setStatus(msg("statusStarting", "Starting…"), "busy");
+    await pendingSave; // 直前の言語/provider 変更が storage に確定してから翻訳する (古い設定での初回実行を防ぐ)
+    if (seq !== translateSeq) return; // 保存待ちの間に中止・復元された
+    chrome.runtime.sendMessage({ action: Actions.TRANSLATE_PAGE, tabId: tab.id, manual: true }, (res) => {
+      if (seq !== translateSeq) return;
+      if (!res || !res.ok) setStatus(injectErrorText(res), "error");
+    });
+  }
+
+  // 中止と「原文に戻す」は fab の読み込み中クリックと同じ RESTORE_PAGE
+  async function restoreActivePage() {
+    translateSeq++;
+    const tab = await getActiveTab();
+    if (!tab) return;
+    chrome.runtime.sendMessage({ action: Actions.RESTORE_PAGE, tabId: tab.id });
+    setStatus("");
+  }
+
+  // SW が集約した進捗を状態欄へ出す。"翻訳中" は done / error / 復元が届くまで残す。
+  function showProgress(m) {
+    // 別タブ (自動翻訳など) の通知は出さない。再試行は操作中のタブを翻訳するので、失敗も混ぜない。
+    if (m.tabId !== activeTabId) return;
+    if (m.state === "progress") setStatus(translatingText(0), "busy");
+    else if (m.state === "count") setStatus(translatingText(m.count), "busy", translatingText(0));
+    else if (m.state === "done") setStatus(m.partial ? msg("statusPartial", "Some text could not be translated. Shorten it or wait and retry.") : msg("statusDone", "Done"));
+    else if (m.state === "error") setStatus(errorText(m.detail), "error");
+    else if (m.state === "restored") setStatus("");
+    else if (m.state === "skipped") setStatus(msg("statusSameLang", "Page is already in the target language"));
+    // 翻訳中と失敗後 (一部だけ訳文のことがある) は出さない
+    if (m.state === "done") showPageState("translated");
+    else if (m.state === "restored" || m.state === "skipped") showPageState("original");
+    else showPageState("");
+  }
 
   // 翻訳エラーの「理由」を可読な文言にする。translator から届く fatal detail
   // ({error, status, message}) を見て、キー未設定 / キー無効(401/403) / HTTP+本文 / 通信失敗 を出し分ける。
@@ -637,16 +963,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   }
 
   // ---- クイック翻訳 (専用の翻訳元⇄翻訳先で TRANSLATE_BATCH に 1 件投げる) ----
-  function langShort(coderef) {
-    if (coderef === "auto") return msg("qtAuto", "Auto");
-    const l = Lang.get(coderef);
-    return l ? l.native : coderef;
-  }
   function updateQtDir() {
-    const d = $("qt-dir");
-    if (d && state.settings) {
-      d.replaceChildren(langShort(state.settings.quickSourceLang), svgIcon(ICON_ARROW_RIGHT), langShort(state.settings.quickTargetLang));
-    }
     // 翻訳先の選択肢に auto は無いので、翻訳元が auto の間は入れ替えボタンを無効にし、理由をツールチップで示す。
     const swapBtn = $("qt-swap");
     if (swapBtn && state.settings) {
@@ -662,10 +979,61 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
   // 翻訳元/翻訳先の変更でクイック翻訳を訳し直すフック (実体は setupQuickTranslate が差す)。
   // 入力済みのまま言語を切り替えると、run() を呼ぶ経路が入力イベントしか無く旧言語の訳文が残るため。
   let rerunQuickTranslate = () => {};
+  // ---- 開き直し用の一時状態 (storage.session。ブラウザ終了で消える。読み書きに失敗しても操作は続ける) ----
+  // result = 表示できた訳文と、その入力・言語・サービス。verified = キーの確認結果 (キーそのものは持たない)。
+  const popupSession = { tab: "translate", input: "", result: null, verified: {} };
+  let sessionLoaded = Promise.resolve();
+  let tabChosen = false; // 読み込みより先に利用者がタブを選んだら戻さない
+  let showStoredResult = () => {};
+  let refreshQuickControls = () => {}; // 文字数とボタンの有効・無効
+  function rememberPopup() {
+    try {
+      chrome.storage?.session?.set({ [StorageKeys.POPUP_SESSION]: popupSession })?.catch(() => {});
+    } catch (_e) { /* context 失効 */ }
+  }
+  async function readPopupSession() {
+    try {
+      const data = await chrome.storage.session.get(StorageKeys.POPUP_SESSION);
+      return (data && data[StorageKeys.POPUP_SESSION]) || null;
+    } catch (_e) { return null; }
+  }
+  function forgetKeyCheck(providerId) {
+    if (!popupSession.verified[providerId]) return;
+    delete popupSession.verified[providerId];
+    rememberPopup();
+    renderProviderList();
+  }
   function setupQuickTranslate() {
     const qt = $("qt"), inEl = $("qt-in"), outEl = $("qt-out");
-    const countEl = $("qt-count"), copyBtn = $("qt-copy"), clearBtn = $("qt-clear");
+    const countEl = $("qt-count"), copyBtn = $("qt-copy"), clearBtn = $("qt-clear"), undoBtn = $("qt-undo");
     const MAX = 5000;
+    const quickKey = () => JSON.stringify([state.settings.quickSourceLang, state.settings.quickTargetLang, state.settings.provider]);
+    const outputText = () => (outEl.classList.contains("err") ? "" : outEl.textContent || "");
+    // 対象が無いボタンは押せなくする (読み上げ中は停止のために押せるまま)
+    function updateButtons() {
+      const speaking = (id) => $(id).classList.contains("speaking");
+      clearBtn.disabled = !inEl.value;
+      copyBtn.disabled = !outputText();
+      $("qt-speak-in").disabled = !inEl.value.trim() && !speaking("qt-speak-in");
+      $("qt-speak-out").disabled = !outputText() && !speaking("qt-speak-out");
+    }
+    // 入力と、その入力に対する訳文があれば控える
+    function rememberInput() {
+      popupSession.input = inEl.value;
+      rememberPopup();
+    }
+    // 控えた訳文は、入力・言語・サービスが同じときだけ描き直す (API は呼ばない)
+    showStoredResult = () => {
+      const result = popupSession.result;
+      if (outEl.textContent || !result || result.input !== inEl.value.trim() || result.key !== quickKey()) return;
+      render(result.text);
+    };
+    // 「クリア」の取り消し。次に入力するまで残す。
+    let cleared = null;
+    function dropUndo() {
+      cleared = null;
+      undoBtn.classList.add("hidden");
+    }
     let timer = null, reqId = 0;
     // コピー完了表示の世代。クリックのたび・訳文の描き直しのたびに進め、古い writeText の完了や
     // 古い表示タイマーが新しい状態 (別の訳文・後続のコピー) を「✓ コピー」へ書き換えないようにする
@@ -688,13 +1056,21 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       const n = inEl.value.length;
       countEl.textContent = `${formatNumber(n)} / ${formatNumber(MAX)}`;
       countEl.classList.toggle("over", n > MAX);
+      updateButtons();
     }
-    setCount(); // 初期表示も上限 MAX と表示言語から作る (HTML に上限を直書きしない)
-    function render(text, isErr) {
+    const retryBtn = $("qt-retry");
+    function render(text, isErr, canRetry) {
       resetCopy(); // 訳文が変わったら旧訳文のコピー完了を表示しない
       outEl.classList.toggle("err", Boolean(isErr));
+      retryBtn.classList.toggle("hidden", !canRetry);
       outEl.replaceChildren();
       if (text) { const s = document.createElement("span"); s.className = "txt"; s.textContent = text; outEl.appendChild(s); }
+      updateButtons();
+    }
+    function showTranslation(text, input, key) {
+      render(text);
+      popupSession.result = { input, key, text };
+      rememberPopup();
     }
     async function run() {
       const myReq = ++reqId;
@@ -702,22 +1078,27 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       if (!text) { qt.classList.remove("busy"); render(""); return; }
       if (text.length > MAX) { qt.classList.remove("busy"); render(msg("qtTooLong", "Over 5,000 characters"), true); return; }
       qt.classList.add("busy");
+      retryBtn.classList.add("hidden"); // 再送中は押せないようにする
       // 直前のカード操作 (provider 切替 / 言語変更) の save が storage に確定してから送る。
       // background は保管値で翻訳するため、await せず Ctrl+Enter で debounce を飛ばすと古い設定で訳す恐れがある。
       await pendingSave;
       if (myReq !== reqId) return; // 待っている間に入力が進んで別リクエストになっていたら破棄
+      const key = quickKey();
       // texts のみ送る。provider / 言語 / API キーは background が保管値を使う (キーは content/popup に出さない)。
       chrome.runtime.sendMessage({ action: Actions.TRANSLATE_BATCH, texts: [text], quick: true }, (res) => {
         if (myReq !== reqId) return; // 入力が進んで別リクエストになっていたら破棄
         qt.classList.remove("busy");
-        if (chrome.runtime.lastError) { render(msg("qtError", "Could not translate"), true); return; }
-        if (res && res.ok && Array.isArray(res.translations) && res.translations[0]) render(res.translations[0]);
-        else if (res && res.error === "no_api_key") render(msg("qtNoKey", "No API key set for this provider"), true);
+        if (chrome.runtime.lastError) { render(msg("qtError", "Could not translate"), true, true); return; }
+        if (res && res.ok && Array.isArray(res.translations) && res.translations[0]) showTranslation(res.translations[0], text, key);
         else if (res && res.error === "too_long") render(msg("qtLimit", "Too long for this provider — shorten it or pick an LLM provider"), true);
-        else render(msg("qtError", "Could not translate"), true);
+        // 原因が分かる失敗はページ翻訳と同じ文言にする。
+        else if (res && ["no_api_key", "network", "http"].includes(res.error)) render(errorText(res), true, true);
+        else render(msg("qtError", "Could not translate"), true, true);
       });
     }
     function schedule() {
+      dropUndo();
+      rememberInput();
       setCount();
       window.clearTimeout(timer);
       reqId++; // debounce 中も、変更前の入力に対する応答を捨てる
@@ -732,6 +1113,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       window.clearTimeout(timer);
       run();
     };
+    retryBtn.addEventListener("click", () => { inEl.focus(); rerunQuickTranslate(); });
 
     // 翻訳元⇄翻訳先の入れ替え。言語を入れ替えて保存し、表示中の訳文があれば入力欄へ移して逆方向に訳し直す
     // (一般的な翻訳サービスの入れ替えと同じ挙動)。
@@ -750,6 +1132,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       if (!await saving) return;
       if (translated) {
         inEl.value = translated;
+        rememberInput();
         setCount();
         render(""); // 古い方向の訳文を残さない (直後の run が新しい訳文を描く)
       }
@@ -771,6 +1154,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       try { window.speechSynthesis.cancel(); } catch (_e) { /* noop */ }
       if (speakingBtn) speakingBtn.classList.remove("speaking");
       speakingBtn = null;
+      updateButtons();
     }
     async function speak(btn, text, langCode) {
       if (!("speechSynthesis" in window) || !text) return;
@@ -793,7 +1177,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       const u = new SpeechSynthesisUtterance(text);
       if (lang && lang !== "auto") u.lang = bcp47(Lang.normalizeCode(lang) || lang);
       u.onend = u.onerror = () => {
-        if (myGeneration === speakGeneration && speakingBtn === btn) { btn.classList.remove("speaking"); speakingBtn = null; }
+        if (myGeneration === speakGeneration && speakingBtn === btn) { btn.classList.remove("speaking"); speakingBtn = null; updateButtons(); }
       };
       window.speechSynthesis.speak(u);
     }
@@ -803,7 +1187,26 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       speak(speakOutBtn, (outEl.textContent || "").trim(), state.settings && state.settings.quickTargetLang);
     });
 
-    clearBtn.addEventListener("click", () => { inEl.value = ""; reqId++; window.clearTimeout(timer); qt.classList.remove("busy"); setCount(); render(""); stopSpeak(); inEl.focus(); });
+    clearBtn.addEventListener("click", () => {
+      if (!inEl.value) return;
+      cleared = { input: inEl.value, result: popupSession.result };
+      inEl.value = ""; reqId++; window.clearTimeout(timer); qt.classList.remove("busy");
+      popupSession.result = null;
+      rememberInput();
+      setCount(); render(""); stopSpeak(); inEl.focus();
+      undoBtn.classList.remove("hidden");
+    });
+    undoBtn.addEventListener("click", () => {
+      if (!cleared) return;
+      inEl.value = cleared.input;
+      popupSession.result = cleared.result;
+      dropUndo();
+      rememberInput();
+      setCount();
+      showStoredResult();
+      if (!outEl.textContent) rerunQuickTranslate(); // 控えた訳文が無い (応答前に消した・失敗した) ときは訳し直す
+      inEl.focus();
+    });
     // writeText は Promise を返し、権限拒否・フォーカス喪失・clipboard 非対応で失敗し得る。完了を待ち、
     // 成功したときだけ「✓ コピー」を出す (旧実装は待たずに成功表示し、reject も未処理のまま残っていた)。
     copyBtn.addEventListener("click", async () => {
@@ -822,7 +1225,41 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
         copyBtn._t = 0;
       }, 1300);
     });
-    setCount();
+    setCount(); // 初期表示も上限 MAX と表示言語から作る (HTML に上限を直書きしない)
+    refreshQuickControls = setCount;
+  }
+
+  // 開き直し: タブ・入力・確認結果を戻す。利用者が先に操作した分は上書きしない。
+  async function restorePopupSession() {
+    const saved = await readPopupSession();
+    if (!saved) return;
+    popupSession.verified = { ...saved.verified, ...popupSession.verified };
+    const input = $("qt-in");
+    if (!input.value && saved.input) {
+      input.value = popupSession.input = saved.input;
+      popupSession.result = saved.result;
+      refreshQuickControls();
+    }
+    if (!tabChosen && saved.tab) switchTab(saved.tab);
+    rememberPopup(); // 読み込み前の操作で既定値を書いていても、戻した内容を残す
+  }
+  async function restoreQuickResult() {
+    await sessionLoaded;
+    showStoredResult();
+    renderProviderList();
+  }
+
+  // このタブが訳文か原文かを fab に問い合わせる (ページと寿命が同じ。応答が無ければ分からないので出さない)
+  function queryPageState(tabId) {
+    chrome.tabs.sendMessage(tabId, { action: Actions.GET_PAGE_STATE }, { frameId: 0 }, (res) => {
+      if (chrome.runtime.lastError || !res || pageStateSeen) return;
+      if (res.state === "loading") {
+        activeTabId = tabId;
+        if (!$("status").textContent) setStatus(translatingText(0), "busy");
+        return;
+      }
+      showPageState(res.state === "on" ? "translated" : res.state === "off" ? "original" : "");
+    });
   }
 
   function init() {
@@ -841,19 +1278,23 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       if (area === "local" && changes[StorageKeys.SETTINGS_SYNC_STATUS]) showSyncStatus(changes[StorageKeys.SETTINGS_SYNC_STATUS].newValue);
     });
     chrome.storage.local.get(StorageKeys.SETTINGS_SYNC_STATUS).then(data => showSyncStatus(data[StorageKeys.SETTINGS_SYNC_STATUS])).catch(() => {});
+    getActiveTab().then((tab) => { if (tab) queryPageState(tab.id); });
 
     // 自タブの直近翻訳エラーも受け取りたいので tabId を添えて状態を取得する。
     // (自動翻訳/FAB でエラーが出た後にこの popup を開くと、揮発した error イベントは逃すが last-error で再表示できる。)
     // 失敗時は最大3回、1秒ずつ間隔を空けて再試行する (Service Worker 起動待ちの取りこぼし対策)。
     const loadState = (attempt) => {
       getActiveTab().then((tab) => {
+        activeTabId = tab && tab.id;
         chrome.runtime.sendMessage({ action: Actions.GET_STATE, tabId: tab && tab.id }, async (res) => {
           // lastError を読まないと Chrome が "Unchecked runtime.lastError" を出す。読んだ上で失敗として扱い、再試行へ流す。
           const failed = Boolean(chrome.runtime.lastError) || !res || !res.ok;
           if (!failed) {
             // 操作後の初期応答は古い可能性がある。保存応答を正本にし、初期値を採用しない。
             await reflectAfterSaves(res.settings);
-            if (saveRevision === 0 && res.lastError) setStatus(errorText(res.lastError)); // 保存エラー表示も巻き戻さない
+            restoreQuickResult();
+            if (saveRevision === 0 && res.lastError) setStatus(errorText(res.lastError), "error"); // 保存エラー表示も巻き戻さない
+            else if (res.progress && !$("status").textContent) setStatus(translatingText(res.progress.count), "busy", translatingText(0));
           } else if (attempt < 3) {
             window.setTimeout(() => loadState(attempt + 1), 1000);
           }
@@ -863,7 +1304,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     loadState(0);
 
     document.querySelectorAll(".tab").forEach((t) => {
-      t.addEventListener("click", () => switchTab(t.dataset.tab));
+      t.addEventListener("click", () => { tabChosen = true; switchTab(t.dataset.tab); });
       t.addEventListener("keydown", onTabKeydown);
     });
     moveInk(document.querySelector(".tab.is-active"));
@@ -873,25 +1314,48 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     $("qt-source").addEventListener("change", (e) => { save({ quickSourceLang: e.target.value }); updateQtDir(); rerunQuickTranslate(); });
     $("qt-target").addEventListener("change", (e) => { save({ quickTargetLang: e.target.value }); updateQtDir(); rerunQuickTranslate(); });
 
-    $("translate").addEventListener("click", async () => {
-      const tab = await getActiveTab();
-      if (!tab) return;
-      await pendingSave; // 直前の言語/provider 変更が storage に確定してから翻訳する (古い設定での初回実行を防ぐ)
-      setStatus(msg("statusStarting", "Starting…"));
-      chrome.runtime.sendMessage({ action: Actions.TRANSLATE_PAGE, tabId: tab.id, manual: true }, (res) => {
-        if (!res || !res.ok) setStatus(injectErrorText(res));
-      });
+    $("translate").addEventListener("click", startPageTranslate);
+    $("status-retry").addEventListener("click", () => {
+      $("translate").focus(); // 押したボタンは隠れるので、焦点を翻訳ボタンへ移す
+      startPageTranslate();
     });
+    $("active-service-change").addEventListener("click", () => { tabChosen = true; switchTab("api"); $("tab-api").focus(); });
     $("restore").addEventListener("click", async () => {
-      const tab = await getActiveTab();
-      if (!tab) return;
-      chrome.runtime.sendMessage({ action: Actions.RESTORE_PAGE, tabId: tab.id });
-      setStatus("");
+      const nothingToRestore = pageState === "original" && !$("status").textContent;
+      await restoreActivePage();
+      // 戻す訳文が無いと分かっているときは理由を出す (画像などの訳を戻すため、ボタンは押せるまま)
+      if (nothingToRestore) {
+        const notice = msg("pageAlreadyOriginal", "The text of this page is already the original.");
+        $("page-state").textContent = notice;
+        $("status-announce").textContent = notice;
+      }
     });
-    $("warn-keys").addEventListener("click", () => switchTab("api"));
+    $("status-cancel").addEventListener("click", () => {
+      $("translate").focus(); // 押したボタンは隠れるので、焦点を翻訳ボタンへ移す
+      restoreActivePage();
+    });
+    $("warn-keys").addEventListener("click", () => {
+      tabChosen = true;
+      switchTab("api");
+      openProviderId = null;
+      renderProviderList();
+      loadModels(false);
+      const input = $(`key-${state.settings.provider}`);
+      input.focus();
+      input.scrollIntoView({ block: "center" });
+    });
+    $("blacklist-open").addEventListener("click", () => {
+      tabChosen = true;
+      switchTab("blacklist");
+      $("blacklist-add-current").focus();
+    });
     // プロバイダカードのヘッダクリックで選択 (キー入力欄とは独立。入力は再生成しない)
     document.querySelectorAll(".pc-head").forEach((h) => {
       h.addEventListener("click", () => selectProvider(h.dataset.provider));
+      h.addEventListener("keydown", (e) => onRadioKeydown(e, ".pc-head"));
+    });
+    document.querySelectorAll(".pc-expand").forEach((b) => {
+      b.addEventListener("click", () => toggleProviderCard(b.dataset.provider));
     });
 
     // 全ページ自動翻訳トグル: 永続フラグ(autoTranslate)を保存してから現在ページを翻訳/復元する。
@@ -903,9 +1367,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
         return;
       } // 保存の確定を待ってから翻訳/復元
       const tab = await getActiveTab();
-      if (!tab) return;
-      setStatus(on ? msg("statusStarting", "Starting…") : "");
-      chrome.runtime.sendMessage({ action: on ? Actions.TRANSLATE_PAGE : Actions.RESTORE_PAGE, tabId: tab.id });
+      if (tab) applyAutoTranslate(on, tab.id);
     });
 
     // 翻訳タブに移動した各オプションは変更で即保存する (キー保存ボタンとは独立)
@@ -929,28 +1391,22 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     });
     // 言い換えスタイル: rewriteStyle だけを保存する (翻訳スタイルとは独立。翻訳先言語で書かれた文の言い換え方)。
     $("rewrite-style").addEventListener("change", (e) => { save({ rewriteStyle: e.target.value }); });
-    $("custom-prompt").addEventListener("input", () => settingsDrafts.add("custom-prompt"));
-    $("custom-prompt").addEventListener("blur", async (e) => {
-      const input = e.target;
-      const submitted = input.value;
-      if (submitted.trim() === state.settings.customPrompt) {
-        settingsDrafts.delete("custom-prompt");
-        input.value = state.settings.customPrompt;
-        return;
-      }
-      if (await save({ customPrompt: submitted }, () => {
-        if (input.value === submitted) {
-          settingsDrafts.delete("custom-prompt");
-          input.value = state.settings.customPrompt;
-        }
-      })) rerunQuickTranslate();
+    // 自動保存では訳し直さない (入力のたびに LLM を呼ばない)。欄を離れたときに訳し直す。
+    bindAutosave("custom-prompt", {
+      saved: () => state.settings.customPrompt,
+      toPatch: (value) => ({ customPrompt: value }),
+      onSettle: (input) => { input.value = state.settings.customPrompt; },
+      onLeaveChanged: () => rerunQuickTranslate(),
     });
+    window.addEventListener("pagehide", () => autosaveFlushers.forEach((flush) => flush()));
     $("persistent-cache").addEventListener("change", async (e) => {
       const checkbox = e.target;
       checkbox.disabled = true; // local cache の load/remove が完了するまで連打で状態を反転させない
-      await save({ persistentTranslationCache: checkbox.checked });
+      const enabled = checkbox.checked;
+      const saved = await save({ persistentTranslationCache: enabled });
       checkbox.checked = state.settings.persistentTranslationCache === true;
       checkbox.disabled = false;
+      await reportCacheRemoval(saved && !enabled);
     });
     $("show-fab").addEventListener("change", (e) => { save({ showFab: e.target.checked }); $("fab-opacity").disabled = !e.target.checked; });
     // 不透明度スライダー: input でラベルを即時更新 (保存はせず軽量に), change (ドラッグ確定) で保存する
@@ -968,7 +1424,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     $("show-img-btn").addEventListener("change", (e) => save({ showImageButton: e.target.checked }));
     $("auto-translate-blacklist").addEventListener("input", () => {
       settingsDrafts.add("auto-translate-blacklist");
-      $("blacklist-save-state").textContent = msg("blacklistSaving", "Saving…");
+      setBlacklistState(msg("blacklistSaving", "Saving…"), "pending");
       if (blacklistSaveTimer) window.clearTimeout(blacklistSaveTimer);
       blacklistSaveTimer = window.setTimeout(saveBlacklist, 450);
     });
@@ -987,12 +1443,14 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       const row = $("reasoning-effort-row");
       const providerId = row.dataset.provider;
       const modelId = row.dataset.model;
-      if (!providerId || !modelId || state.settings.provider !== providerId || state.settings.models[providerId] !== modelId) return;
+      if (!providerId || !modelId || shownProvider() !== providerId || state.settings.models[providerId] !== modelId) return;
       const all = { [providerId]: { [modelId]: e.target.value || null } };
       save({ reasoningEfforts: all }, () => renderReasoningEffort(providerId, modelId, row.dataset.modelName || modelId));
     });
 
     setupQuickTranslate();
+    // 読み込みは書き込みより先に発行する (開いた直後の操作で控えが上書きされる前の値を読む)
+    sessionLoaded = restorePopupSession();
     bindKeyAutosave();
     document.querySelectorAll(".toggle").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1007,11 +1465,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
       if (!m || m.action !== Actions.TRANSLATION_PROGRESS) return;
       if (sender && sender.tab) return; // content フレーム直送(生)は無視。background が集約した進捗のみ受ける
       // auto-translate トグルは永続 autoTranslate 設定を表す。ワンショット翻訳の進捗で勝手に切り替えない。
-      if (m.state === "progress") setStatus("");          // 進捗は FAB のシマーで示すので popup は無表示
-      else if (m.state === "done") setStatus(m.partial ? msg("statusPartial", "Some text could not be translated. Shorten it or wait and retry.") : msg("statusDone", "Done"));
-      else if (m.state === "error") setStatus(errorText(m.detail));
-      else if (m.state === "restored") setStatus("");
-      else if (m.state === "skipped") setStatus(msg("statusSameLang", "Page is already in the target language"));
+      showProgress(m);
     });
   }
 

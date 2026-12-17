@@ -16,7 +16,7 @@ const { SettingsSchema, ProviderApi, TranslationBatch, Lang } = g;
 const root = path.join(__dirname, "..");
 const SOFTEN_RULE = /1\. If an element is already written in Japanese, do not translate it; rewrite it in Japanese by softening harmful, hostile, insulting, aggressive, or offensive expressions/;
 
-// rewriteMode の「既定 OFF・厳密に true だけ有効」は actions.test.js の opt-in フラグ表で検証する。
+// rewriteMode の「既定 OFF・厳密に true だけ有効」は settings-schema.test.js の boolean flags で検証する。
 test("言い換えスタイルは v1.0.34 と同じ値で、既定まろやか・未知値は既定へ正規化する", () => {
   assert.deepEqual([...SettingsSchema.REWRITE_STYLES], ["mild", "formal", "toxic", "osaka", "ibaraki", "gyaru"]);
   assert.equal(SettingsSchema.normalize({}).rewriteStyle, "mild");

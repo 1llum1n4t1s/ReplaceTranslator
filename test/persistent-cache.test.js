@@ -61,6 +61,7 @@ test("opt-in persists translations across worker restart; opt-out clears both ca
   assert.equal(restarted.requests.length, 0);
   await restarted.suspend();
   assert.equal(restarted.session[sessionKey].length, 1);
+  assert.equal((await translate(restarted)).cacheHits, 1); // suspend が書き込むのは変更がある時だけなので、命中で LRU を更新しておく
 
   const storage = restarted.context.chrome.storage.session;
   const originalSet = storage.set;
@@ -79,6 +80,45 @@ test("opt-in persists translations across worker restart; opt-out clears both ca
   assert.equal(restarted.session[sessionKey], undefined);
   assert.equal((await translate(restarted)).translations[0], "test translation");
   assert.equal(restarted.requests.length, 1);
+});
+
+test("suspend writes nothing when unchanged and retries a failed persistent write", async () => {
+  const h = pageHarness({ initial: { provider: "anthropic", apiKeys: { anthropic: "test-key" }, persistentTranslationCache: true } });
+  const { local, session } = h.context.chrome.storage;
+  const localKey = h.context.StorageKeys.PERSISTENT_TRANSLATION_CACHE;
+  const localSet = local.set, sessionSet = session.set;
+  let fail = true, writes = 0;
+  local.set = async values => {
+    if (localKey in values) {
+      writes++;
+      if (fail) throw new Error("quota");
+    }
+    return localSet(values);
+  };
+  session.set = async values => { if (h.context.StorageKeys.TRANSLATION_CACHE in values) writes++; return sessionSet(values); };
+  await translate(h);
+  await h.suspend();
+  assert.equal(h.disk[localKey], undefined);
+  fail = false;
+  await h.suspend();
+  assert.equal(h.disk[localKey].length, 1);
+  writes = 0;
+  await h.suspend();
+  assert.equal(writes, 0);
+});
+
+test("a failed session removal on opt-out is overwritten at the next suspend", async () => {
+  const h = pageHarness({ initial: { provider: "anthropic", apiKeys: { anthropic: "test-key" }, persistentTranslationCache: true } });
+  const { session } = h.context.chrome.storage;
+  const sessionKey = h.context.StorageKeys.TRANSLATION_CACHE;
+  await translate(h);
+  await h.suspend();
+  assert.equal(h.session[sessionKey].length, 1);
+  session.remove = async () => { throw new Error("remove failed"); };
+  assert.equal((await h.send({ action: "APPLY_SETTINGS", patch: { persistentTranslationCache: false } })).ok, true);
+  assert.equal(h.session[sessionKey].length, 1);
+  await h.suspend();
+  assert.deepEqual(h.session[sessionKey], []);
 });
 
 // SW が TRANSLATE_BATCH で直接起こされると、起動時の設定プリロードより先にバッチが届き得る。

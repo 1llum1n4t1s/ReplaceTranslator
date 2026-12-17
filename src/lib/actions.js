@@ -76,6 +76,7 @@
     TRANSLATE_PARTIAL: "TRANSLATE_PARTIAL",   // ストリーミングで確定した訳文要素を逐次 content へ (早出し)
     TRANSLATE_SELECTION_CS: "TRANSLATE_SELECTION_CS", // ホットキー/右クリックで選択テキスト翻訳の起動を content に合図
     TRANSLATE_IMAGE_CS: "TRANSLATE_IMAGE_CS",         // 右クリック「画像を翻訳」の起動を content(image-translator) に合図
+    GET_PAGE_STATE: "GET_PAGE_STATE",                 // popup → トップフレームの fab: このページは訳文か原文か
     // content → runtime (進捗通知; popup が開いていれば受信)
     TRANSLATION_PROGRESS: "TRANSLATION_PROGRESS",
   });
@@ -85,9 +86,11 @@
     SETTINGS: "settings",
     SETTINGS_SYNC_STATUS: "settingsSyncStatusV2", // 同期の再送待ち・成功・失敗表示
     TOKEN_USAGE: "tokenUsage",
+    // popup の開き直し用 (入力・訳文・開いていたタブ・キーの確認結果)。storage.session 限定で、ブラウザ終了で消える
+    POPUP_SESSION: "popupSession",
     FAB_POSITION: "fabPosition",   // FAB(右端タブ) の縦位置比率 {ratio}。旧 {top}/{left,top} は ratio へ換算
-    MODELS_CACHE: "modelsCache",   // 動的取得したモデル一覧 {provider: {models, fetchedAt}}
-    PRICING_CACHE: "pricingCache", // models.dev から取得した動的価格 {map: {modelId: {input, output}}, fetchedAt}
+    MODELS_CACHE: "modelsCache",   // 動的取得したモデル一覧 {provider: {models, reasoningModels, fetchedAt, version}}
+    PRICING_CACHE: "pricingCache", // models.dev から取得した動的価格と推論表 {map: {modelId: {input, output}}, reasoning: {provider: [...]}, fetchedAt, v}
     BATCH_TUNING: "batchTuning",   // バッチサイズ自動学習の状態 {provider: {size, throughput, dir}}
     // content script 用の非機密フラグ {autoTranslate, showFab, showImageButton, imageCapable, selectionMode, fabOpacity}
     // (apiKeys を含めない。項目の正本は service_worker.js の contentFlagsOf)

@@ -47,6 +47,13 @@ test("モデル更新で選択中モデルを移行した場合も実際のモ�
   assert.equal(h.disk.settings.models.fugu, "fugu-max");
 });
 
+test("モデル一覧の取得に失敗したら、キーの拒否を区別できるよう status を返す", async () => {
+  const h = workerHarness({ initial: { provider: "openai", apiKeys: { openai: "bad-key" } },
+    fetchResponse: async url => (new URL(url).pathname.endsWith("/models") ? new Response("{}", { status: 401 }) : null) });
+  const list = await h.send({ action: "GET_MODELS", provider: "openai", force: true });
+  assert.deepEqual([list.ok, list.error, list.status], [true, "http", 401]);
+});
+
 test("通常経路とstream経路は同じ要求オプションを使い、差は stream 指定だけになる", async () => {
   const bodies = [];
   const h = workerHarness({ initial: { provider: "openai", apiKeys: { openai: "test-key" },

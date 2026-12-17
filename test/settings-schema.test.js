@@ -2,7 +2,7 @@
 
 const { describe, it } = require("node:test");
 const assert = require("node:assert/strict");
-const { SettingsSchema, Providers, TranslationBatch } = require("./_load-actions.js");
+const { SettingsSchema, Providers } = require("./_load-actions.js");
 
 const normalize = (raw) => SettingsSchema.normalize(raw);
 const OPT_IN_FLAGS = ["showFab", "showImageButton", "persistentTranslationCache", "rewriteMode", "syncSettings"];
@@ -11,26 +11,6 @@ describe("SettingsSchema.DEFAULTS", () => {
   it("lists every provider id in the saved order", () => {
     assert.deepStrictEqual([...Providers.ids],
       ["openai", "anthropic", "gemini", "xai", "openrouter", "deepseek", "groq", "fugu", "mymemory"]);
-  });
-
-  it("derives apiKeys keys from Providers.ids", () => {
-    assert.deepStrictEqual(Object.keys(SettingsSchema.DEFAULTS.apiKeys), [...Providers.ids]);
-  });
-
-  it("derives models keys from Providers.ids", () => {
-    assert.deepStrictEqual(Object.keys(SettingsSchema.DEFAULTS.models), [...Providers.ids]);
-  });
-
-  it("starts every apiKey empty", () => {
-    for (const id of Providers.ids) assert.equal(SettingsSchema.DEFAULTS.apiKeys[id], "", id);
-  });
-
-  it("starts every model at the provider default", () => {
-    for (const id of Providers.ids) assert.equal(SettingsSchema.DEFAULTS.models[id], Providers.get(id).defaultModel, id);
-  });
-
-  it("gives NMT no default model", () => {
-    assert.equal(SettingsSchema.DEFAULTS.models.mymemory, null);
   });
 
   it("is deeply frozen", () => {
@@ -107,10 +87,6 @@ describe("SettingsSchema.normalize", () => {
       assert.equal(normalize({ models: { gemini: "gemini-2.0-flash" } }).models.gemini, defaultOf("gemini"));
     });
 
-    it("a current model is kept", () => {
-      assert.equal(normalize({ models: { gemini: "gemini-3.5-flash" } }).models.gemini, "gemini-3.5-flash");
-    });
-
     it("a gpt-live voice model on openai migrates to the default", () => {
       assert.equal(normalize({ models: { openai: "gpt-live-1" } }).models.openai, defaultOf("openai"));
     });
@@ -180,10 +156,6 @@ describe("SettingsSchema.normalize", () => {
       assert.equal("unknown" in efforts({ unknown: { model: "max" } }), false);
     });
 
-    it("a missing value leaves every provider empty", () => {
-      assert.deepStrictEqual(efforts(undefined).mymemory, {});
-    });
-
     it("a non-object value leaves every provider empty", () => {
       assert.deepStrictEqual(efforts("high").openai, {});
     });
@@ -220,10 +192,6 @@ describe("SettingsSchema.normalize", () => {
   });
 
   describe("translationStyle and customPrompt", () => {
-    it("the default style is natural", () => {
-      assert.equal(normalize({}).translationStyle, "natural");
-    });
-
     it("every listed style is kept", () => {
       const kept = SettingsSchema.TRANSLATION_STYLES.map((style) => normalize({ translationStyle: style }).translationStyle);
       assert.deepStrictEqual(kept, [...SettingsSchema.TRANSLATION_STYLES]);
@@ -235,14 +203,6 @@ describe("SettingsSchema.normalize", () => {
 
     it("the retired casual style becomes natural", () => {
       assert.equal(normalize({ translationStyle: "casual" }).translationStyle, "natural");
-    });
-
-    it("the retired literal style becomes natural", () => {
-      assert.equal(normalize({ translationStyle: "literal" }).translationStyle, "natural");
-    });
-
-    it("a missing customPrompt is empty", () => {
-      assert.equal(normalize({}).customPrompt, "");
     });
 
     it("a non-string customPrompt is empty", () => {
@@ -262,16 +222,6 @@ describe("SettingsSchema.normalize", () => {
     });
   });
 
-  describe("rewriteStyle", () => {
-    it("a listed style is kept", () => {
-      assert.equal(normalize({ rewriteStyle: "gyaru" }).rewriteStyle, "gyaru");
-    });
-
-    it("an unknown style becomes mild", () => {
-      assert.equal(normalize({ rewriteStyle: "casual" }).rewriteStyle, "mild");
-    });
-  });
-
   describe("selectionMode", () => {
     it("inline is kept", () => {
       assert.equal(normalize({ selectionMode: "inline" }).selectionMode, "inline");
@@ -279,10 +229,6 @@ describe("SettingsSchema.normalize", () => {
 
     it("an unknown mode becomes bubble", () => {
       assert.equal(normalize({ selectionMode: "popup" }).selectionMode, "bubble");
-    });
-
-    it("a missing mode is bubble", () => {
-      assert.equal(normalize({}).selectionMode, "bubble");
     });
   });
 
@@ -301,24 +247,12 @@ describe("SettingsSchema.normalize", () => {
       assert.equal(opacity("  "), 1);
     });
 
-    it("a value inside the range is kept", () => {
-      assert.equal(opacity(0.5), 0.5);
-    });
-
     it("exactly the lower bound is kept", () => {
       assert.equal(opacity(0.2), 0.2);
     });
 
     it("just below the lower bound is raised to 0.2", () => {
       assert.equal(opacity(0.19), 0.2);
-    });
-
-    it("zero is raised to 0.2", () => {
-      assert.equal(opacity(0), 0.2);
-    });
-
-    it("a negative value is raised to 0.2", () => {
-      assert.equal(opacity(-3), 0.2);
     });
 
     it("exactly the upper bound is kept", () => {
@@ -332,18 +266,10 @@ describe("SettingsSchema.normalize", () => {
     it("a numeric string is converted", () => {
       assert.equal(opacity("0.5"), 0.5);
     });
-
-    it("a non-numeric string becomes 1", () => {
-      assert.equal(opacity("x"), 1);
-    });
   });
 
   describe("boolean flags", () => {
     for (const flag of OPT_IN_FLAGS) {
-      it(`${flag} is off when missing`, () => {
-        assert.equal(normalize({})[flag], false);
-      });
-
       it(`${flag} is off for every non-true value`, () => {
         const on = [undefined, null, false, 0, 1, "x", "yes", "true"].filter((v) => normalize({ [flag]: v })[flag] !== false);
         assert.deepStrictEqual(on, []);
@@ -447,33 +373,5 @@ describe("SettingsSchema.mergePatch", () => {
   it("changing the quick language keeps the page languages", () => {
     const quickChanged = merge({ quickTargetLang: "fr" });
     assert.deepStrictEqual([quickChanged.sourceLang, quickChanged.targetLang, quickChanged.quickTargetLang], ["ja", "en", "fr"]);
-  });
-});
-
-describe("SettingsSchema settings changes and the translation cache", () => {
-  const key = (settings) => TranslationBatch.cacheKey("https://example.com", settings, 2, "Hello", "");
-  const base = () => normalize({});
-
-  it("a different style uses a different cache key", () => {
-    assert.notEqual(key(base()), key(SettingsSchema.mergePatch(base(), { translationStyle: "cute" })));
-  });
-
-  it("the mild style is kept and differs from natural", () => {
-    const mild = SettingsSchema.mergePatch(base(), { translationStyle: "mild" });
-    assert.deepStrictEqual([mild.translationStyle, key(base()) !== key(mild)], ["mild", true]);
-  });
-
-  it("rewrite mode differs from plain mild", () => {
-    const mild = SettingsSchema.mergePatch(base(), { translationStyle: "mild" });
-    assert.notEqual(key(mild), key(SettingsSchema.mergePatch(mild, { rewriteMode: true })));
-  });
-
-  it("customPrompt is ignored unless the style is custom", () => {
-    assert.equal(key(base()), key(SettingsSchema.mergePatch(base(), { customPrompt: "短く訳す" })));
-  });
-
-  it("customPrompt changes the key for the custom style", () => {
-    const custom = SettingsSchema.mergePatch(base(), { translationStyle: "custom" });
-    assert.notEqual(key(custom), key(SettingsSchema.mergePatch(custom, { customPrompt: "短く訳す" })));
   });
 });

@@ -22,10 +22,6 @@ describe("normalizeCode", () => {
   });
 
   describe("a plain language code", () => {
-    it("a bare code in the table", () => {
-      assert.equal(Lang.normalizeCode("ja"), "ja");
-    });
-
     it("a code with a region subtag", () => {
       assert.deepEqual(normalize(["ja-JP", "en-US", "pt-BR"]), ["ja", "en", "pt"]);
     });

@@ -13,7 +13,10 @@
       <h1 class="hdr-title" data-i18n="headerTitle">Replace AI Translator API</h1>
       <p class="hdr-sub" data-i18n="headerTagline">Replace any page with cloud LLMs</p>
     </div>
-    <select id="uiLanguage" class="hdr-lang" data-i18n-attr="aria-label:languageSelectLabel;title:languageSelectTitle"></select>
+    <div class="hdr-lang-wrap">
+      <svg class="ico" viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M2 8h12M8 2c2 1.8 2 10.2 0 12M8 2C6 3.8 6 12.2 8 14"/></svg>
+      <select id="uiLanguage" class="hdr-lang" data-i18n-attr="aria-label:languageSelectLabel;title:languageSelectTitle"></select>
+    </div>
   </header>
 
   <nav class="tabs" role="tablist">
@@ -41,17 +44,34 @@
 
       <!-- 翻訳 / 原文に戻すボタンは言語選択の直下に置き、言い換え・翻訳スタイル等の詳細設定より先に操作できるようにする。
            API キー未設定の警告はボタンの直前、進捗ステータスはボタンの直後に置いて操作との対応を保つ -->
+      <div id="active-service" class="active-service hidden">
+        <div class="active-text">
+          <div id="active-service-name" class="active-name"></div>
+          <div id="active-service-note" class="switch-desc hidden" data-i18n="activeServiceMyMemory">Free machine translation. Rewriting and translation styles are available with LLM services.</div>
+        </div>
+        <button id="active-service-change" class="mini-btn" type="button" data-i18n="activeServiceChange">Change service</button>
+      </div>
+
       <div id="key-warning" class="warn hidden">
         <span data-i18n="warnNoKey">No API key set for this provider.</span>
         <button id="warn-keys" class="link-btn" type="button" data-i18n="warnSetKey">Open API settings</button>
       </div>
+
+      <!-- このタブが訳文か原文か。分からないときは出さない -->
+      <div id="page-state" class="page-state hidden"></div>
 
       <div class="actions">
         <button id="translate" class="btn primary" type="button" data-i18n="btnTranslate">Translate</button>
         <button id="restore" class="btn ghost" type="button" data-i18n="btnRestore">Restore</button>
       </div>
 
-      <div id="status" class="status" aria-live="polite"></div>
+      <!-- 読み上げは #status-announce が担う (翻訳中の件数の更新は読み上げない)。再試行ボタンは live region の外に置く -->
+      <div id="status-box" class="status-box">
+        <div id="status" class="status"></div>
+        <div id="status-announce" class="sr-only" role="status" aria-live="polite"></div>
+        <button id="status-retry" class="mini-btn hidden" type="button" data-i18n="btnRetry">Retry</button>
+        <button id="status-cancel" class="mini-btn status-cancel hidden" type="button" data-i18n="btnCancel">Cancel</button>
+      </div>
 
       <!-- 言い換えモード:翻訳元/翻訳先による翻訳に追加で、翻訳先言語の文を同じ言語のまま言い換えスタイルで言い換える。
            翻訳元/翻訳先/翻訳スタイルの設定には触れない。言い換えスタイル欄は ON のときだけ表示する -->
@@ -93,7 +113,7 @@
         <div id="custom-prompt-row" class="row prompt-options hidden">
           <label id="custom-prompt-label" for="custom-prompt" class="lbl" data-i18n="labelCustomPrompt">Custom translation prompt</label>
           <textarea id="custom-prompt" class="blacklist-input" rows="3" maxlength="2000" aria-labelledby="custom-prompt-label" aria-describedby="custom-prompt-help" placeholder="For example: Use simple words and an adorable, gentle tone." data-i18n-attr="placeholder:customPromptPlaceholder"></textarea>
-          <div id="custom-prompt-help" class="switch-desc" data-i18n="customPromptHelp">Used only when Custom is selected. Up to 2,000 characters; saved when you leave the field. Applies to pages, selections, quick translation, and images.</div>
+          <div id="custom-prompt-help" class="switch-desc" data-i18n="customPromptHelp">Used only when Custom is selected. Up to 2,000 characters; saved automatically. Applies to pages, selections, quick translation, and images.</div>
         </div>
       </div>
 
@@ -110,39 +130,41 @@
         <div class="switch-field">
           <div class="switch-text">
             <label class="switch-label" for="auto-translate" data-i18n="optAutoTranslate">Auto-translate every page</label>
-            <div class="switch-desc" data-i18n="optAutoTranslateDesc">Translates every page you open. This uses more of your API quota, so turn it on only when you need it.</div>
+            <div id="auto-translate-help" class="switch-desc" data-i18n="optAutoTranslateDesc">Translates every page you open. This uses more of your API quota, so turn it on only when you need it.</div>
+            <button id="blacklist-open" class="mini-btn row-btn" type="button" data-i18n="autoTranslateExclusions">Open exclusions</button>
           </div>
-          <input id="auto-translate" type="checkbox">
+          <input id="auto-translate" type="checkbox" aria-describedby="auto-translate-help">
         </div>
         <div class="switch-field">
           <div class="switch-text">
             <label class="switch-label" for="persistent-cache" data-i18n="optPersistentCache">Persistent translation cache</label>
-            <div class="switch-desc" data-i18n="optPersistentCacheDesc">When on, page source text and translations are stored on this device for up to 30 days and reused after browser restarts. Turning it off deletes the saved cache.</div>
+            <div id="persistent-cache-help" class="switch-desc" data-i18n="optPersistentCacheDesc">When on, page source text and translations are stored on this device for up to 30 days and reused after browser restarts. Turning it off deletes the saved cache.</div>
+            <div id="persistent-cache-status" class="switch-desc" role="status" aria-live="polite"></div>
           </div>
-          <input id="persistent-cache" type="checkbox">
+          <input id="persistent-cache" type="checkbox" aria-describedby="persistent-cache-help">
         </div>
         <div class="switch-field">
           <div class="switch-text">
             <label class="switch-label" for="show-fab" data-i18n="optShowFab">Floating button</label>
-            <div class="switch-desc" data-i18n="optShowFabDesc">Show the floating translate button at the bottom-right of pages. When off, you can still translate from this popup or the context menu.</div>
+            <div id="show-fab-help" class="switch-desc" data-i18n="optShowFabDesc">Show the floating translate button at the bottom-right of pages. When off, you can still translate from this popup or the context menu.</div>
             <div class="sub-field" id="fab-opacity-row">
               <span class="sub-label" id="fab-opacity-label" data-i18n="optFabOpacity">Opacity</span>
               <input id="fab-opacity" aria-labelledby="fab-opacity-label" class="range" type="range" min="20" max="100" step="5" value="100">
               <span class="range-val" id="fab-opacity-val">100%</span>
             </div>
           </div>
-          <input id="show-fab" type="checkbox">
+          <input id="show-fab" type="checkbox" aria-describedby="show-fab-help">
         </div>
         <div class="switch-field">
           <div class="switch-text">
             <div class="switch-label" data-i18n="optSelectionTranslate">Selection translation</div>
             <div class="switch-desc">
-              <span data-i18n="optSelectionTranslateDesc">Select text and press Ctrl+Shift+L (or right-click) to translate. Choose how it appears below.</span>
-              <button id="sel-shortcut" class="link-btn" type="button" data-i18n="optSelShortcut">Change shortcut</button>
+              <span id="selection-help" data-i18n="optSelectionTranslateDesc">Select text and press Ctrl+Shift+L (or right-click) to translate. Choose how it appears below.</span>
+              <button id="sel-shortcut" class="link-btn" type="button" data-i18n="optSelShortcut" aria-describedby="selection-help">Change shortcut</button>
             </div>
             <div class="sub-field" id="sel-mode-row">
               <span class="sub-label" id="sel-mode-label" data-i18n="optSelMode">Display</span>
-              <select id="sel-mode" class="sel sel-sm" aria-labelledby="sel-mode-label">
+              <select id="sel-mode" class="sel sel-sm" aria-labelledby="sel-mode-label" aria-describedby="selection-help">
                 <option value="bubble" data-i18n="selModeBubble">Bubble</option>
                 <option value="inline" data-i18n="selModeInline">Inline (bilingual)</option>
               </select>
@@ -152,9 +174,9 @@
         <div class="switch-field">
           <div class="switch-text">
             <label class="switch-label" for="show-img-btn" data-i18n="optShowImageBtn">Image translate button</label>
-            <div class="switch-desc" data-i18n="optShowImageBtnDesc">Show the "Translate" button when hovering over images.</div>
+            <div id="show-img-btn-help" class="switch-desc" data-i18n="optShowImageBtnDesc">Show the "Translate" button when hovering over images.</div>
           </div>
-          <input id="show-img-btn" type="checkbox">
+          <input id="show-img-btn" type="checkbox" aria-describedby="show-img-btn-help">
         </div>
       </div>
     </section>
@@ -163,12 +185,8 @@
     <section class="pane" id="pane-quick" role="tabpanel" aria-labelledby="tab-quick" data-pane="quick">
       <!-- クイック翻訳: ページ翻訳とは独立した言語設定を使う。 -->
       <div class="qt" id="qt">
-        <div class="qt-head">
-          <span class="qt-title" data-i18n="qtTitle">Quick translate</span>
-          <span class="qt-note" data-i18n="qtNote">this box only</span>
-          <span class="qt-dir" id="qt-dir" aria-hidden="true"></span>
-        </div>
         <div class="qt-body" id="qt-body">
+          <p class="switch-desc" data-i18n="qtLanguagesHelp">Languages here are saved separately from page translation.</p>
           <div class="row two qt-langs">
             <div class="col">
               <label class="lbl" for="qt-source" data-i18n="qtSource">Source (quick)</label>
@@ -181,7 +199,6 @@
               <select id="qt-target" class="sel"></select>
             </div>
           </div>
-          <p class="switch-desc" data-i18n="qtLanguagesHelp">These languages are saved separately from automatic and manual page translation.</p>
           <div id="quick-save-state" class="save-state" role="status" aria-live="polite"></div>
           <div class="qt-wrap">
             <textarea class="qt-in" id="qt-in" aria-label="Text to translate" rows="3" maxlength="6000" spellcheck="false" placeholder="Type or paste here (does not translate the page)" data-i18n-attr="aria-label:qtInputLabel;placeholder:qtPlaceholder"></textarea>
@@ -190,6 +207,8 @@
               <span class="qt-spin"></span>
             </div>
             <div class="qt-out" id="qt-out" data-ph="Translation appears here" aria-live="polite"></div>
+            <button id="qt-undo" class="mini-btn qt-retry hidden" type="button" data-i18n="qtUndo">Undo clear</button>
+            <button id="qt-retry" class="mini-btn qt-retry hidden" type="button" data-i18n="btnRetry">Retry</button>
             <div class="qt-foot">
               <span class="qt-count" id="qt-count"></span>
               <div class="qt-actions">
@@ -212,6 +231,26 @@
       <div id="api-save-state" class="save-state" role="status" aria-live="polite"></div>
 
       <div id="provider-list" class="provider-list" role="radiogroup" aria-label="Translation service" data-i18n-attr="aria-label:providerListLabel">
+        <h2 class="provider-group" data-i18n="providerGroupFree">No key needed (free)</h2>
+        <!-- MyMemory (キー不要) -->
+        <div class="provider-card" data-provider="mymemory">
+          <button class="pc-head" type="button" role="radio" aria-checked="false" data-provider="mymemory">
+            <span class="pi-radio" aria-hidden="true"></span>
+            <span class="pi-name" id="pname-mymemory">MyMemory</span>
+            <span class="pi-badge" data-badge aria-hidden="true"></span>
+          </button>
+          <div class="pc-body">
+            <div class="key-row">
+              <input id="key-mymemory" aria-labelledby="pname-mymemory key-mymemory" aria-label="Email address (optional)" type="email" autocomplete="off" spellcheck="false" placeholder="you@example.com (optional)" data-i18n-attr="aria-label:ariaMyMemoryEmail;placeholder:optMyMemoryEmailPlaceholder">
+            </div>
+            <div class="pc-foot">
+              <span class="hint" data-i18n="optMyMemoryNote">No key needed. Add an email to raise the free daily limit (anonymous 5k / with email 50k chars/day). NMT engine, max 500 bytes per text.</span>
+              <span class="saved-mark" data-i18n="optSaved" aria-hidden="true">Saved</span>
+            </div>
+          </div>
+        </div>
+
+        <h2 class="provider-group" data-i18n="providerGroupKey">API key required</h2>
         <!-- OpenAI -->
         <div class="provider-card" data-provider="openai">
           <button class="pc-head" type="button" role="radio" aria-checked="false" data-provider="openai">
@@ -363,24 +402,6 @@
             </div>
           </div>
         </div>
-
-        <!-- MyMemory (キー不要) -->
-        <div class="provider-card" data-provider="mymemory">
-          <button class="pc-head" type="button" role="radio" aria-checked="false" data-provider="mymemory">
-            <span class="pi-radio" aria-hidden="true"></span>
-            <span class="pi-name" id="pname-mymemory">MyMemory</span>
-            <span class="pi-badge" data-badge aria-hidden="true"></span>
-          </button>
-          <div class="pc-body">
-            <div class="key-row">
-              <input id="key-mymemory" aria-labelledby="pname-mymemory key-mymemory" aria-label="Email address (optional)" type="email" autocomplete="off" spellcheck="false" placeholder="you@example.com (optional)" data-i18n-attr="aria-label:ariaMyMemoryEmail;placeholder:optMyMemoryEmailPlaceholder">
-            </div>
-            <div class="pc-foot">
-              <span class="hint" data-i18n="optMyMemoryNote">No key needed. Add an email to raise the free daily limit (anonymous 5k / with email 50k chars/day). NMT engine, max 500 bytes per text.</span>
-              <span class="saved-mark" data-i18n="optSaved" aria-hidden="true">Saved</span>
-            </div>
-          </div>
-        </div>
       </div>
 
       <div class="row hidden" id="model-row">
@@ -391,6 +412,8 @@
             <span data-i18n="modelRefresh">Refresh</span>
           </button>
         </div>
+        <div id="model-refresh-state" class="model-refresh-state" role="status" aria-live="polite"></div>
+        <div id="model-price-legend" class="reasoning-effort-help hidden"></div>
         <div id="model-list" class="model-list" role="radiogroup" aria-labelledby="model-list-label"></div>
         <div id="reasoning-effort-row" class="reasoning-effort hidden">
           <div class="reasoning-effort-head">
@@ -408,12 +431,13 @@
     <section class="pane" id="pane-blacklist" role="tabpanel" aria-labelledby="tab-blacklist" data-pane="blacklist">
       <div class="blacklist-card">
         <div class="blacklist-head">
-          <h2 class="blacklist-title" id="blacklist-title" data-i18n="blacklistTitle">Auto-translate blacklist</h2>
+          <h2 class="blacklist-title" id="blacklist-title" data-i18n="blacklistTitle">Auto-translate exclusions</h2>
           <span id="blacklist-save-state" class="blacklist-save-state" aria-live="polite"></span>
         </div>
         <p class="blacklist-desc" id="blacklist-desc" data-i18n="blacklistDesc">Enter one rule per line. Auto-translate is skipped on matching URLs or hosts, while manual translation remains available.</p>
         <button id="blacklist-add-current" class="btn ghost blacklist-current-btn" type="button" data-i18n="blacklistAddCurrentSite">Add current site</button>
-        <textarea id="auto-translate-blacklist" aria-labelledby="blacklist-title" aria-describedby="blacklist-desc" class="blacklist-input" rows="11" maxlength="20000" spellcheck="false" autocomplete="off" placeholder="192.168.*&#10;https://photos.google.com/&#10;x.com" data-i18n-attr="placeholder:blacklistPlaceholder"></textarea>
+        <textarea id="auto-translate-blacklist" aria-labelledby="blacklist-title" aria-describedby="blacklist-desc blacklist-issues" class="blacklist-input" rows="11" maxlength="20000" spellcheck="false" autocomplete="off" placeholder="192.168.*&#10;https://photos.google.com/&#10;x.com" data-i18n-attr="placeholder:blacklistPlaceholder"></textarea>
+        <ul id="blacklist-issues" class="blacklist-issues hidden" aria-live="polite"></ul>
         <p class="blacklist-help" data-i18n="blacklistHelp">* matches any text. URL rules apply to that path and below; host rules apply to the whole host.</p>
       </div>
     </section>

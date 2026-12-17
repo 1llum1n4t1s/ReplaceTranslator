@@ -143,6 +143,8 @@
   }
 
   const EFFORT_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "default"];
+  // Anthropic の推論OFF は thinking:disabled。Sonnet 5.5 だけは disabled を拒否し between_tools を使う。
+  const ANTHROPIC_BETWEEN_TOOLS = /^claude-sonnet-5-5(?:$|[-:])/i;
   const dynamicReasoning = new Map();
   const catalogReasoning = new Map();
   function hasReasoningMetadata(providerId, model) {
@@ -180,8 +182,10 @@
       const effort = controls.find(control => control.type === "effort" && Array.isArray(control.values));
       let reasoning;
       if (effort) {
-        const values = providerId === "deepseek" && controls.some(control => control.type === "toggle")
-          ? ["none", ...effort.values] : effort.values;
+        const toggle = controls.some(control => control.type === "toggle");
+        const canDisable = (toggle && (providerId === "deepseek" || providerId === "anthropic")) ||
+          (providerId === "anthropic" && ANTHROPIC_BETWEEN_TOOLS.test(id));
+        const values = canDisable ? ["none", ...effort.values] : effort.values;
         reasoning = normalizeReasoningProfile({ options: values, mode: "effort" }) || null;
       } else if (providerId === "gemini") {
         const budget = controls.find(control => control.type === "budget_tokens");
@@ -204,7 +208,13 @@
     if (providerId === "anthropic") {
       const effort = capabilities && capabilities.effort;
       if (effort && effort.supported === false) return null;
-      if (effort && effort.supported === true) levels = EFFORT_ORDER.filter(level => effort[level]?.supported === true);
+      if (effort && effort.supported === true) {
+        levels = EFFORT_ORDER.filter(level => effort[level]?.supported === true);
+        const types = capabilities.thinking?.types;
+        const canDisable = types?.disabled?.supported === true ||
+          (types?.between_tools?.supported === true && ANTHROPIC_BETWEEN_TOOLS.test(model.id));
+        if (levels.length && canDisable) levels.unshift("none");
+      }
     } else if (providerId === "deepseek" && Array.isArray(model.effort?.supported_levels)) {
       // DeepSeekの一覧はthinking有効時のeffortのみを返す。noneはthinking.disabledへ変換する。
       levels = ["none", ...model.effort.supported_levels];
@@ -296,20 +306,24 @@
     }
 
     if (providerId === "anthropic") {
-      if (!/^claude-(?:opus-4-[5-8]|sonnet-4-6|(?:opus|sonnet)-5|fable-5|mythos-(?:5|preview))(?:$|[-:])/.test(m)) return null;
-      if (/^claude-(?:opus-4-[78]|(?:opus|sonnet)-5|fable-5)(?:$|[-:])/.test(m)) {
-        return makeReasoningProfile("low", ["low", "medium", "high", "xhigh", "max"]);
+      if (!/^claude-(?:opus-4-[5-8]|sonnet-4-6|(?:opus|sonnet)-5|haiku-5-5|fable-5|mythos-(?:5|preview))(?:$|[-:])/.test(m)) return null;
+      let options = ["low", "medium", "high"];
+      if (/^claude-(?:opus-4-[78]|(?:opus|sonnet)-5|haiku-5-5|fable-5)(?:$|[-:])/.test(m)) {
+        options = ["low", "medium", "high", "xhigh", "max"];
+      } else if (/^claude-(?:opus-4-6|sonnet-4-6|mythos-(?:5|preview))(?:$|[-:])/.test(m)) {
+        options = ["low", "medium", "high", "max"];
       }
-      if (/^claude-(?:opus-4-6|sonnet-4-6|mythos-(?:5|preview))(?:$|[-:])/.test(m)) {
-        return makeReasoningProfile("low", ["low", "medium", "high", "max"]);
-      }
-      return makeReasoningProfile("low", ["low", "medium", "high"]);
+      // Opus 5.5 / Fable / Mythos は常時思考で OFF にできない。
+      if (!/^claude-(?:opus-5-5|fable|mythos)/.test(m)) options.unshift("none");
+      return makeReasoningProfile(options[0], options);
     }
 
     if (providerId === "gemini") {
       if (/^gemini-2\.5-(?:flash-lite|flash|pro)(?:$|[-:])/.test(m)) {
-        return makeReasoningProfile(/-(?:flash-lite|flash)(?:$|[-:])/.test(m) ? "none" : "minimal",
-          ["budget:1024", "budget:4096", "budget:8192"], "budget");
+        const budgets = ["budget:1024", "budget:4096", "budget:8192"];
+        return /-(?:flash-lite|flash)(?:$|[-:])/.test(m)
+          ? makeReasoningProfile("none", ["none", ...budgets], "budget")
+          : makeReasoningProfile("minimal", budgets, "budget"); // 2.5 Pro は OFF 不可
       }
       if (/^gemini-3\.1-flash-lite-image(?:$|[-:])/.test(m)) {
         return makeReasoningProfile("minimal", ["minimal", "high"]);
@@ -408,25 +422,20 @@
     return body;
   }
 
-  // Anthropic は思考自体を disabled にし、effort 対応モデルでは既定 high を output_config.low へ下げる。
   // 4.7+ は temperature:0 を受け付けないため、effort 対応分岐では temperature を付けない。
-  function anthropicThinking(model) {
-    return /^claude-(?:3-7(?:$|[-:])|(?:opus|sonnet|haiku)-[4-9](?:-\d+)*(?:$|[-:]))/i.test(String(model || ""))
-      ? { type: "disabled" }
-      : null;
-  }
-
   function tuneAnthropic(model, body, requested) {
     const m = String(model || "");
     const profile = reasoningProfile("anthropic", m);
     if (profile) {
-      // 新モデルはModels APIのeffortを使い、thinkingとの組合せはモデル既定に任せる。
-      const think = hasReasoningMetadata("anthropic", m) ? null : anthropicThinking(m);
-      if (think) body.thinking = think;
       const effort = chosenReasoningEffort(profile, requested);
-      body.output_config = { effort };
-      // Opus 5 は xhigh/max と thinking:disabled の併用を拒否する。高 effort を明示したときはモデル既定の思考を使う。
-      if (/^claude-opus-[5-9](?:$|[-:])/i.test(m) && (effort === "xhigh" || effort === "max")) delete body.thinking;
+      if (effort === "none") {
+        // OFF の指定は high 以下でだけ受理されるモデルがあるため effort は low にする。
+        body.thinking = { type: ANTHROPIC_BETWEEN_TOOLS.test(m) ? "between_tools" : "disabled" };
+        body.output_config = { effort: "low" };
+      } else {
+        // 深度を指定したときは thinking を送らず、モデル既定に任せる。
+        body.output_config = { effort };
+      }
     } else if (/^claude-haiku-4-5(?:$|[-:])/i.test(m)) {
       body.thinking = { type: "disabled" };
       body.temperature = 0;
@@ -443,7 +452,8 @@
       const effort = chosenReasoningEffort(profile, requested);
       if (/^budget:\d+$/.test(effort)) return { thinkingBudget: Number(effort.slice("budget:".length)) };
       if (effort === "none") return { thinkingBudget: 0 };
-      return { thinkingBudget: /-(?:flash-lite|flash)(?:$|[-:])/i.test(m) ? 0 : 128 };
+      // automatic が予算でも none でもないのは同梱表の Gemini 2.5 Pro だけ (OFF 不可のため最小予算)。
+      return { thinkingBudget: 128 };
     }
     return { thinkingLevel: chosenReasoningEffort(profile, requested) };
   }
@@ -465,10 +475,6 @@
     return config;
   }
 
-  /**
-   * fetch の素材を組み立てる (純粋関数)。body はオブジェクトで返し、background が JSON.stringify する。
-   * opts = { texts:string[], contexts?:string[], sourceLang, targetLang, model, apiKey }
-   */
   // MyMemory は BCP47 の script サブタグ (zh-Hans / zh-Hant) を解釈できず Simplified に倒れるため、
   // ロケールベースのコード (zh-CN / zh-TW) に正規化してから langpair に渡す。
   const MYMEMORY_LANG_MAP = { "zh-Hans": "zh-CN", "zh-Hant": "zh-TW" };
@@ -496,6 +502,15 @@
     return {};
   }
 
+  // POST 要求 (テキスト/画像) 共通のヘッダー。
+  function postHeaders(providerId, apiKey) {
+    return Object.assign({ "Content-Type": "application/json" }, authHeaders(providerId, apiKey));
+  }
+
+  /**
+   * fetch の素材を組み立てる (純粋関数)。body はオブジェクトで返し、background が JSON.stringify する。
+   * opts = { texts:string[], contexts?:string[], sourceLang, targetLang, model, apiKey }
+   */
   function buildRequest(providerId, opts) {
     const provider = globalThis.Providers && globalThis.Providers.get(providerId);
     if (!provider) throw new Error("unknown provider: " + providerId);
@@ -539,7 +554,7 @@
       return {
         url: provider.endpoint,
         method: "POST",
-        headers: Object.assign({ "Content-Type": "application/json" }, authHeaders(providerId, apiKey)),
+        headers: postHeaders(providerId, apiKey),
         body,
       };
     }
@@ -554,7 +569,7 @@
       return {
         url: provider.endpoint,
         method: "POST",
-        headers: Object.assign({ "Content-Type": "application/json" }, authHeaders(providerId, apiKey)),
+        headers: postHeaders(providerId, apiKey),
         body,
       };
     }
@@ -566,7 +581,7 @@
       return {
         url,
         method: "POST",
-        headers: Object.assign({ "Content-Type": "application/json" }, authHeaders(providerId, apiKey)),
+        headers: postHeaders(providerId, apiKey),
         body: {
           systemInstruction: { parts: [{ text: system }] },
           contents: [{ role: "user", parts: [{ text: userContent }] }],
@@ -637,7 +652,7 @@
   }
 
   // ストリーミング SSE の 1 data オブジェクトから増分テキストを取り出す (OpenAI/xAI chat-completions の delta.content)。
-  // 増分が無い chunk (usage のみ等) は空文字。stream 対応は openai/xai のみ。
+  // 増分が無い chunk (usage のみ等) は空文字。stream 対応は OpenAI 互換社のみ。
   function streamDelta(providerId, obj) {
     if (isOpenAICompat(providerId)) {
       const d = obj && obj.choices && obj.choices[0] && obj.choices[0].delta;
@@ -785,13 +800,13 @@
     const o = opts || {};
     const model = o.model || provider.defaultModel;
     const apiKey = o.apiKey || "";
-    const prompt = buildImagePrompt(o.sourceLang, o.targetLang, o);
     const mime = o.mimeType || "image/png";
     const b64 = o.imageBase64 || "";
 
     if (isOpenAICompat(providerId)) {
       // 出力上限を付け、verbose 化による課金枠の浪費を防ぐ (Anthropic/Gemini と同じ IMAGE_MAX_OUTPUT_TOKENS)。
       const cap = maxTokensCap(providerId, IMAGE_MAX_OUTPUT_TOKENS);
+      const prompt = buildImagePrompt(o.sourceLang, o.targetLang, o);
       const body = tuneReasoning(providerId, model, Object.assign({
         model, response_format: { type: "json_object" },
         messages: [{ role: "user", content: [
@@ -801,11 +816,12 @@
       }, cap), o.reasoningEffort);
       return {
         url: provider.endpoint, method: "POST",
-        headers: Object.assign({ "Content-Type": "application/json" }, authHeaders(providerId, apiKey)),
+        headers: postHeaders(providerId, apiKey),
         body,
       };
     }
     if (providerId === "anthropic") {
+      const prompt = buildImagePrompt(o.sourceLang, o.targetLang, o);
       const body = tuneAnthropic(model, {
         model, max_tokens: IMAGE_MAX_OUTPUT_TOKENS,
         messages: [{ role: "user", content: [
@@ -815,7 +831,7 @@
       }, o.reasoningEffort);
       return {
         url: provider.endpoint, method: "POST",
-        headers: Object.assign({ "Content-Type": "application/json" }, authHeaders(providerId, apiKey)),
+        headers: postHeaders(providerId, apiKey),
         body,
       };
     }
@@ -838,7 +854,7 @@
       };
       return {
         url, method: "POST",
-        headers: Object.assign({ "Content-Type": "application/json" }, authHeaders(providerId, apiKey)),
+        headers: postHeaders(providerId, apiKey),
         body: {
           contents: [{ role: "user", parts: [
             { text: buildImagePromptGemini(o.sourceLang, o.targetLang, o) },

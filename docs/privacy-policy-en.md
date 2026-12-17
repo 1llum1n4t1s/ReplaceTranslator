@@ -51,7 +51,7 @@ The only exception is the contact form you submit yourself. Only then are the em
 - Token usage counts are stored only inside your browser (`chrome.storage.local`), per month. They are never transmitted anywhere.
 
 ## Contact form
-- Only when you press "Contact support" in the settings popup and submit the form does the extension send the email address, optional name, inquiry category, subject, and message you entered — along with the product ID, extension version, and locale — to Kagayoi Support (`https://support.kagayoi.com`). No such request happens unless you press the button.
+- Only when you press "Contact support" in the settings popup and submit the form does the extension send the email address, optional name, inquiry category, subject, and message you entered — along with the product ID, extension version, locale, and browser type and version, OS type and version, and CPU architecture (used to investigate issues and respond to inquiries; on Firefox, the browser, OS, and CPU architecture only if you allow it) — to Kagayoi Support (`https://support.kagayoi.com`). No such request happens unless you press the button.
 - On first use, the six-digit code delivered by email is sent to Kagayoi Support to verify you. After verification, Kagayoi Support stores the inquiry and replies so that you and support staff can access them.
 - Page text, images, API keys, and token usage are never sent.
 

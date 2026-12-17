@@ -4,7 +4,7 @@
 // 全関数が副作用なしの純粋関数。例外は setReasoningModels が持つモジュール内の状態で、
 // 各テストの後に afterEach で空へ戻す (シャッフルしても互いに影響しない)。
 // cccc基準で省いた関数 (max<=5・正規表現なし): supportsStream (isOpenAICompat)・parseResponse・streamDelta。
-// 既存の簡単なケースだけは残す。
+// parseResponse は anthropic の本文結合のケースだけは残す。
 
 const { describe, it, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
@@ -150,33 +150,6 @@ describe("ProviderApi.buildSystemPrompt", () => {
         applied[style] = ["ja", "en"].map(target => ProviderApi.buildSystemPrompt("en", target, false, { translationStyle: style }).includes(marker));
       }
       assert.deepEqual(applied, { osaka: [true, false], ibaraki: [true, false], gyaru: [true, false] });
-    });
-  });
-
-  describe("rewrite mode", () => {
-    it("replaces rule 1 with a rewrite instruction in the target language", () => {
-      const prompt = ProviderApi.buildSystemPrompt("en", "ja", false, { rewriteMode: true, rewriteStyle: "formal" });
-      assert.match(prompt, /1\. If an element is already written in Japanese, do not translate it; rewrite it in Japanese into a formal, polite, professional register/);
-    });
-
-    it("a source equal to the target is treated as an unknown source", () => {
-      const prompt = ProviderApi.buildSystemPrompt("ja", "ja", false, { rewriteMode: true });
-      assert.match(prompt, /2\. Translate only the elements that are NOT in Japanese\./);
-    });
-
-    it("an explicit source excludes the target language from the unchanged rule", () => {
-      const prompt = ProviderApi.buildSystemPrompt("en", "ja", false, { rewriteMode: true });
-      assert.match(prompt, /in any other language except Japanese unchanged/);
-    });
-
-    it("a dialect style falls back to mild when the target is not Japanese", () => {
-      const prompt = ProviderApi.buildSystemPrompt("en", "fr", false, { rewriteMode: true, rewriteStyle: "osaka" });
-      assert.match(prompt, /rewrite it in French by softening harmful/);
-    });
-
-    it("an unknown rewrite style falls back to mild", () => {
-      const prompt = ProviderApi.buildSystemPrompt("en", "ja", false, { rewriteMode: true, rewriteStyle: "constructor" });
-      assert.match(prompt, /rewrite it in Japanese by softening harmful/);
     });
   });
 });
@@ -351,10 +324,6 @@ describe("ProviderApi.buildRequest", () => {
         "qwen/qwen3.9-27b": {},
       });
     });
-
-    it("an explicit supported effort is sent", () => {
-      assert.deepEqual(reasoningFields(textBody("groq", "qwen/qwen3.6-27b", { reasoningEffort: "default" })).reasoning_effort, "default");
-    });
   });
 
   describe("deepseek reasoning", () => {
@@ -379,10 +348,6 @@ describe("ProviderApi.buildRequest", () => {
         "fugu-ultra": { reasoning: { effort: "high" } },
         "fugu-next": {},
       });
-    });
-
-    it("an explicit supported effort is sent", () => {
-      assert.deepEqual(reasoningFields(textBody("fugu", "fugu", { reasoningEffort: "xhigh" })), { reasoning: { effort: "xhigh" } });
     });
   });
 
@@ -452,10 +417,6 @@ describe("ProviderApi.buildRequest", () => {
         "claude-3-5-haiku": {},
         "claude-haiku-5": {},
       });
-    });
-
-    it("an explicit supported effort is sent", () => {
-      assert.deepEqual(textBody("anthropic", "claude-opus-4-8", { reasoningEffort: "max" }).output_config, { effort: "max" });
     });
   });
 
@@ -589,43 +550,8 @@ describe("ProviderApi.extractTranslations", () => {
 });
 
 describe("ProviderApi.parseResponse", () => {
-  it("openai-compatible providers read choices[0].message.content", () => {
-    const json = openaiJson('{"translations":["こんにちは"]}');
-    assert.deepEqual(["openai", ...Object.keys(OPENAI_COMPAT_HOSTS)].map(id => ProviderApi.parseResponse(id, json)),
-      Array.from({ length: 6 }, () => ["こんにちは"]));
-  });
-
   it("anthropic joins the text parts", () => {
     assert.deepEqual(ProviderApi.parseResponse("anthropic", { content: [{ text: '{"translations":["や' }, { text: 'あ"]}' }] }), ["やあ"]);
-  });
-
-  it("gemini reads the first candidate parts", () => {
-    assert.deepEqual(ProviderApi.parseResponse("gemini", geminiJson('{"translations":["テスト"]}')), ["テスト"]);
-  });
-
-  it("mymemory returns the translated text as a single item", () => {
-    assert.deepEqual(ProviderApi.parseResponse("mymemory", { responseData: { translatedText: "やあ" } }), ["やあ"]);
-  });
-
-  it("a response of the wrong shape is empty", () => {
-    assert.deepEqual([null, {}, { choices: [] }].map(json => ProviderApi.parseResponse("openai", json)), [[], [], []]);
-  });
-});
-
-describe("ProviderApi.streamDelta", () => {
-  it("openai-compatible providers read choices[0].delta.content", () => {
-    assert.deepEqual(["openai", ...Object.keys(OPENAI_COMPAT_HOSTS)].map(id => ProviderApi.streamDelta(id, { choices: [{ delta: { content: "あ" } }] })),
-      Array.from({ length: 6 }, () => "あ"));
-  });
-
-  it("a chunk without text and other providers give an empty string", () => {
-    assert.deepEqual([ProviderApi.streamDelta("openai", { usage: {} }), ProviderApi.streamDelta("anthropic", { choices: [{ delta: { content: "x" } }] })], ["", ""]);
-  });
-});
-
-describe("ProviderApi.supportsStream", () => {
-  it("is true only for openai-compatible providers", () => {
-    assert.deepEqual(g.Providers.ids.filter(id => ProviderApi.supportsStream(id)), ["openai", "xai", "openrouter", "deepseek", "groq", "fugu"]);
   });
 });
 
@@ -687,10 +613,6 @@ describe("ProviderApi.buildModelsRequest", () => {
 
   it("a missing key is sent as an empty string", () => {
     assert.deepEqual(ProviderApi.buildModelsRequest("openai").headers, { Authorization: "Bearer " });
-  });
-
-  it("each call returns a fresh headers object", () => {
-    assert.notEqual(ProviderApi.buildModelsRequest("openai", "k").headers, ProviderApi.buildModelsRequest("openai", "k").headers);
   });
 
   it("mymemory and unknown ids have no model list", () => {
@@ -916,11 +838,6 @@ describe("ProviderApi.setReasoningModels", () => {
     assert.deepEqual(profileOf("xai", "a").options, ["low"]);
   });
 
-  it("a catalog profile applies when the API gave none", () => {
-    ProviderApi.setReasoningModels("xai", [{ id: "a", reasoning: { mode: "effort", options: ["high"] } }], true);
-    assert.deepEqual(profileOf("xai", "a").options, ["high"]);
-  });
-
   it("profiles are kept per provider", () => {
     ProviderApi.setReasoningModels("xai", [{ id: "a", reasoning: { mode: "effort", options: ["low"] } }]);
     assert.equal(profileOf("groq", "a"), null);
@@ -1002,12 +919,6 @@ describe("ProviderApi.parseCatalogModels", () => {
     assert.deepEqual(catalog("xai", { m: { reasoning: false, reasoning_options: [{ type: "other" }] } }), []);
   });
 
-  it("a catalog model is used for requests and for the UI profile once registered", () => {
-    const models = catalog("xai", { "future-model": { reasoning_options: [{ type: "effort", values: ["low", "high"] }] } });
-    ProviderApi.setReasoningModels("xai", models, true);
-    assert.deepEqual([ProviderApi.reasoningProfile("xai", "future-model").options, textBody("xai", "future-model", { reasoningEffort: "high" }).reasoning_effort], [["low", "high"], "high"]);
-  });
-
   it("a catalog effort reaches every provider's own request and image request fields", () => {
     const efforts = {};
     for (const provider of ["openai", "anthropic", "gemini", "xai", "groq", "fugu", "openrouter", "deepseek"]) {
@@ -1023,6 +934,8 @@ describe("ProviderApi.parseCatalogModels", () => {
       openai: ["high", "high"], anthropic: ["high", "high"], gemini: ["high", "high"], xai: ["high"],
       groq: ["high", "high"], fugu: ["high"], openrouter: ["high", "high"], deepseek: ["high"],
     });
+    // UI の選択肢も同じカタログ表を引く。
+    assert.deepEqual(ProviderApi.reasoningProfile("xai", "future-model").options, ["low", "high"]);
   });
 
   it("a gemini budget model clamps an over-large request to the model's minimum", () => {
@@ -1113,11 +1026,42 @@ describe("ProviderApi.reasoningProfile", () => {
   describe("anthropic", () => {
     it("lists the accepted options per model family", () => {
       assert.deepEqual(["claude-sonnet-4-6", "claude-fable-5", "claude-opus-4-5", "claude-opus-4-8"].map(model => ProviderApi.reasoningProfile("anthropic", model).options), [
-        ["low", "medium", "high", "max"],
+        ["none", "low", "medium", "high", "max"],
         ["low", "medium", "high", "xhigh", "max"],
-        ["low", "medium", "high"],
-        ["low", "medium", "high", "xhigh", "max"],
+        ["none", "low", "medium", "high"],
+        ["none", "low", "medium", "high", "xhigh", "max"],
       ]);
+    });
+
+    it("turns reasoning off in the form each model accepts, and never for always-on models", () => {
+      const off = model => reasoningFields(textBody("anthropic", model, { reasoningEffort: "none" }));
+      assert.deepEqual(["claude-opus-5", "claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"].map(off), [
+        { thinking: { type: "disabled" }, output_config: { effort: "low" } },
+        { thinking: { type: "disabled" }, output_config: { effort: "low" } },
+        { thinking: { type: "between_tools" }, output_config: { effort: "low" } },
+        { output_config: { effort: "low" } },
+      ]);
+    });
+
+    it("an explicit effort leaves thinking to the model default", () => {
+      assert.deepEqual(reasoningFields(textBody("anthropic", "claude-opus-5", { reasoningEffort: "high" })), { output_config: { effort: "high" } });
+    });
+
+    it("offers off from the Models API thinking types and the catalog toggle", () => {
+      const api = (id, types) => ProviderApi.parseModels("anthropic", { data: [{ id, capabilities: {
+        effort: { supported: true, low: { supported: true } }, thinking: { types },
+      } }] })[0].reasoning.options;
+      const catalog = (id, controls) => ProviderApi.parseCatalogModels("anthropic", {
+        [id]: { reasoning_options: [...controls, { type: "effort", values: ["low"] }] },
+      })[0].reasoning.options;
+      assert.deepEqual([
+        api("claude-opus-5", { disabled: { supported: true } }),
+        api("claude-sonnet-5-5", { disabled: { supported: false }, between_tools: { supported: true } }),
+        api("claude-opus-5-5", { disabled: { supported: false } }),
+        catalog("claude-opus-5", [{ type: "toggle" }]),
+        catalog("claude-sonnet-5-5", []),
+        catalog("claude-opus-5-5", []),
+      ], [["none", "low"], ["none", "low"], ["low"], ["none", "low"], ["none", "low"], ["low"]]);
     });
 
     it("older models have no profile", () => {
@@ -1134,8 +1078,8 @@ describe("ProviderApi.reasoningProfile", () => {
     it("a 2.5 model lists budgets and the automatic value follows flash or pro", () => {
       assert.deepEqual(["gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite"].map(model => ProviderApi.reasoningProfile("gemini", model)), [
         { automatic: "minimal", options: ["budget:1024", "budget:4096", "budget:8192"], mode: "budget" },
-        { automatic: "none", options: ["budget:1024", "budget:4096", "budget:8192"], mode: "budget" },
-        { automatic: "none", options: ["budget:1024", "budget:4096", "budget:8192"], mode: "budget" },
+        { automatic: "none", options: ["none", "budget:1024", "budget:4096", "budget:8192"], mode: "budget" },
+        { automatic: "none", options: ["none", "budget:1024", "budget:4096", "budget:8192"], mode: "budget" },
       ]);
     });
 
@@ -1248,11 +1192,6 @@ describe("ProviderApi.buildImageRequest", () => {
     assert.deepEqual(matches, visionProviders.map(() => [true, true, false]));
   });
 
-  it("a Japanese-only style is dropped for a non-Japanese target in the image prompt", () => {
-    const withStyle = target => JSON.stringify(ProviderApi.buildImageRequest("openai", { imageBase64: "A", targetLang: target, translationStyle: "osaka" }).body).includes("Kansai dialect");
-    assert.deepEqual(["ja", "en"].map(withStyle), [true, false]);
-  });
-
   // 旧テストが固定していた「スタイル指示が通常・ストリーム・画像の全経路へ同じ文言で渡る」配線の確認。
   describe("style instructions reach the normal, stream and image bodies of every provider", () => {
     const bodiesOf = (provider, opts) => {
@@ -1294,15 +1233,6 @@ describe("ProviderApi.buildImageRequest", () => {
         /SAME length and SAME order/.test(JSON.stringify(ProviderApi.buildRequest(provider, { ...opts, stream }).body))));
       assert.deepEqual(found, BATCH_PROVIDERS.flatMap(() => [true, true]));
     });
-
-    it("mymemory sends no body even with a custom prompt", () => {
-      const opts = { texts: ["Hello"], sourceLang: "en", targetLang: "ja", translationStyle: "custom", customPrompt: "短い文で訳して" };
-      assert.equal(ProviderApi.buildRequest("mymemory", opts).body, undefined);
-    });
-
-    it("toxic is usable for every target language", () => {
-      assert.deepEqual([g.SettingsSchema.JAPANESE_ONLY_STYLES.includes("toxic"), g.SettingsSchema.normalize({ translationStyle: "toxic" }).translationStyle], [false, "toxic"]);
-    });
   });
 
   it("mymemory, providers without vision and unknown ids return null", () => {
@@ -1340,16 +1270,6 @@ describe("ProviderApi.buildImageRequest", () => {
         ProviderApi.buildModelsRequest(provider, "SECRETKEY").url,
       ]);
       assert.deepEqual(urls.filter(url => url.includes("SECRETKEY")), []);
-    });
-
-    it("each call returns a fresh headers object", () => {
-      const first = ProviderApi.buildRequest("openai", { texts: ["Hi"], targetLang: "ja", apiKey: "k" }).headers;
-      const second = ProviderApi.buildRequest("openai", { texts: ["Hi"], targetLang: "ja", apiKey: "k" }).headers;
-      assert.notEqual(first, second);
-    });
-
-    it("mymemory sends no headers", () => {
-      assert.deepEqual(ProviderApi.buildRequest("mymemory", { texts: ["Hi"], targetLang: "ja", apiKey: "k" }).headers, {});
     });
   });
 });

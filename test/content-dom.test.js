@@ -11,6 +11,7 @@ const IMAGE_SOURCE = fs.readFileSync(path.join(ROOT, "src/content/image-translat
 const FAB_SOURCE = fs.readFileSync(path.join(ROOT, "src/content/fab.js"), "utf8");
 const TRANSLATOR_SOURCE = fs.readFileSync(path.join(ROOT, "src/content/translator.js"), "utf8");
 const SELECTION_SOURCE = fs.readFileSync(path.join(ROOT, "src/content/selection-translator.js"), "utf8");
+const MAX_SEL_CHARS = Number(SELECTION_SOURCE.match(/const MAX_SEL_CHARS = (\d+);/)[1]);
 const WORKER_SOURCE = fs.readFileSync(path.join(ROOT, "src/service_worker.js"), "utf8");
 
 // IIFE の content script は直接 import できないため、対象の関数宣言だけを実ソースから切り出して評価する。
@@ -83,8 +84,9 @@ test("選択翻訳は初回設定を待ち、最新選択だけ実行し復元�
       triggerInline: () => { sent++; }, Promise };
     const api = vm.runInNewContext(`(() => {
       let triggerSeq = 0, preparedSelection = { text: "text", nodes: [deepSelection().anchorNode, 0, deepSelection().focusNode, 4] }, dead = false, mode = "inline";
-      const MAX_SEL_CHARS = 5000;
+      const MAX_SEL_CHARS = ${MAX_SEL_CHARS};
       const flagsReady = new Promise(resolve => { finish = resolve; });
+      ${functionSource(SELECTION_SOURCE, "matchesPrepared")}
       ${functionSource(SELECTION_SOURCE, "trigger")}
       return { trigger, ready: () => finish(), restore: () => { triggerSeq++; } };
     })()`, { ...context, finish });
@@ -136,8 +138,9 @@ test("選択翻訳は注入時・ping時の選択を保持し、CSS待機中の�
   const selection = { text: "first", anchorNode: node, focusNode: node, anchorOffset: 0, focusOffset: 5 };
   const api = vm.runInNewContext(`(() => {
     let triggerSeq = 0, preparedSelection = null, dead = false, mode = "inline";
-    const flagsReady = Promise.resolve(), MAX_SEL_CHARS = 5000;
+    const flagsReady = Promise.resolve(), MAX_SEL_CHARS = ${MAX_SEL_CHARS};
     ${functionSource(SELECTION_SOURCE, "prepareSelection")}
+    ${functionSource(SELECTION_SOURCE, "matchesPrepared")}
     ${functionSource(SELECTION_SOURCE, "onPendingSelectionChange")}
     ${functionSource(SELECTION_SOURCE, "trigger")}
     return { prepareSelection, onPendingSelectionChange, trigger };
@@ -372,7 +375,7 @@ const loadIngest = () => vm.runInNewContext(`(() => {
   const scopeWriteIsRecent = () => false, scheduleScopeRetry = () => {};
   const promoteSizedBlock = () => { calls.promote++; return false; };
   const scheduleFlush = () => { calls.flush++; };
-  ${functionSource(TRANSLATOR_SOURCE, "ingest")}
+  ${["ingest", "createIngestPass", "ingestNode", "commitIngestPass"].map((name) => functionSource(TRANSLATOR_SOURCE, name)).join("\n  ")}
   return { ingest, calls, translationMemo, memoTexts, memoKey,
     observe: (block) => observedBlocks.add(block), flushed: (block) => flushedBlocks.add(block),
     queued: (node) => queuedNodes.add(node) };
@@ -482,7 +485,7 @@ const loadFlush = (translationBatch, opts = {}) => vm.runInNewContext(`(() => {
   const sendBatch = (batch) => new Promise((resolve) => { batches.push(batch); sends.push(resolve); });
   ${functionSource(TRANSLATOR_SOURCE, "sendBatchWithRetry")}`
     : "const sendBatchWithRetry = (batch) => new Promise((resolve) => { batches.push(batch); sends.push(resolve); });"}
-  ${["noteProviderAnswered", "batchMembers", "groupBatchItems", "requeueIncompleteBatch", "requeueTimedOutBatch", "returnUnsent", "giveUpPending", "isRewritten", "providerAnswered",
+  ${["noteProviderAnswered", "batchMembers", "groupBatchItems", "requeueIncompleteBatch", "requeueTimedOutBatch", "returnUnsent", "giveUpPending", "isRewritten", "isPendingOriginal", "providerAnswered",
     "dropBatch", "holdForRetry", "armRetryTimer", "clearRetryWaiting",
     "fireRetryWaiting", "chargePageBudget", "refundCacheHits", "handleBatchResult", "flushQueued", "flush", "maybeAnnounceDone"]
     .map((name) => functionSource(TRANSLATOR_SOURCE, name)).join("\n  ")}
@@ -1184,7 +1187,9 @@ test("run 切替後に発火した再送タイマーは何もせず、旧 run �
   api.newRun();
   assert.equal(api.timers[0].cleared, true);
   api.clock.t = 30000;
-  api.timers[0].fn(); // すでに発火待ちだったタイマーが遅れて走っても何もしない
+  api.waiting.set(node, { node, text: node.nodeValue, retryDue: 0 }); // 新 run 側の期限切れの待機
+  api.timers[0].fn(); // すでに発火待ちだった旧 run のタイマーが遅れて走っても、新 run の待機に触れない
+  assert.equal(api.waiting.size, 1);
   assert.equal(api.queue.length, 0);
   assert.equal(api.queuedNodes.has(node), false);
   assert.equal(api.calls.schedule, 0);
@@ -1193,7 +1198,7 @@ test("run 切替後に発火した再送タイマーは何もせず、旧 run �
 
 test("stopObservers は再送待ちとそのタイマーも破棄する", () => {
   const api = vm.runInNewContext(`(() => {
-    let io = null, mo = null, ro = null, zeroSizedBlocks = new Set(), flushTimer = null, attrTimer = null;
+    let io = null, mo = null, ro = null, zeroSizedBlocks = new Set(), flushTimer = null, attrTimer = null, countTimer = null;
     let lastAttrFullScan = 0, pendingAttrRoots = new Set(), reingestTimers = [], observedShadowRoots = new WeakSet();
     const queue = [], pendingBatches = new Map(), window = { removeEventListener() {}, clearTimeout() {} };
     const onPopState = () => {};
@@ -1321,14 +1326,277 @@ test("試し送信が network で終わったら、次の送信は通常サイ�
 test("accept は再送待ちのノードを対象から外す", () => {
   const api = vm.runInNewContext(`(() => {
     const translatedNodes = new Set(), budgetSkippedNodes = new WeakSet(), retryWaiting = new Map();
-    const SKIP_PARENT_TAGS = new Set(), shouldTranslateText = () => true, skippedByMarker = () => false;
+    let markerCalls = 0;
+    const SKIP_PARENT_TAGS = new Set(), shouldTranslateText = () => true;
+    const skippedByMarker = () => { markerCalls++; return false; };
     ${functionSource(TRANSLATOR_SOURCE, "accept")}
-    return { accept, retryWaiting };
+    return { accept, retryWaiting, get markerCalls() { return markerCalls; } };
   })()`);
   const node = { nodeValue: "text", parentNode: { nodeType: 1, nodeName: "P", isContentEditable: false } };
   assert.equal(api.accept(node), true);
+  assert.equal(api.markerCalls, 1);
+  assert.equal(api.accept(node, true), true);
+  assert.equal(api.markerCalls, 1, "走査側が確認済みなら除外マーカーを判定し直さない");
   api.retryWaiting.set(node, {});
   assert.equal(api.accept(node), false);
+});
+
+// ---- 走査の起点と属性駆動の再走査 ----
+
+// 除外マーカーは marked フラグで表す偽 DOM。closest は親を、getRootNode は所属する shadow root を辿る。
+const fakeElement = (kids = [], { marked = false, shadow = null, editable = false } = {}) => {
+  const el = {
+    nodeType: 1, nodeName: "DIV", isContentEditable: editable, parentNode: null, isConnected: true, marked,
+    childNodes: kids, shadowRoot: shadow,
+    matches() { return this.marked; },
+    closest() {
+      for (let cur = this; cur && cur.nodeType === 1; cur = cur.parentNode) if (cur.marked) return cur;
+      return null;
+    },
+    getRootNode() {
+      let cur = this;
+      while (cur.parentNode) cur = cur.parentNode;
+      return cur;
+    },
+  };
+  for (const kid of kids) kid.parentNode = el;
+  if (shadow) shadow.host = el;
+  return el;
+};
+const fakeText = (value) => ({ nodeType: 3, nodeValue: value, parentNode: null, isConnected: true });
+const fakeShadow = (kids) => {
+  const root = { nodeType: 11, childNodes: kids, parentNode: null, getRootNode() { return this; } };
+  for (const kid of kids) kid.parentNode = root;
+  return root;
+};
+
+const loadCollect = () => vm.runInNewContext(`(() => {
+    const translatedNodes = new Set(), budgetSkippedNodes = new WeakSet(), retryWaiting = new Map();
+    const SKIP_PARENT_TAGS = new Set(), shouldTranslateText = () => true, SKIP_CLOSEST = "marker";
+    const COLLECT_MAX_TEXTS = 100, COLLECT_MAX_VISITS = 100, PAUSE_EVERY = 2, MO_OPTS = {};
+    let droppedTransient = 0, markerCalls = 0;
+    const observed = [], mo = { observe: (root) => observed.push(root) }, observedShadowRoots = new WeakSet();
+    ${functionSource(TRANSLATOR_SOURCE, "skippedByMarker")}
+    ${functionSource(TRANSLATOR_SOURCE, "accept")}
+    ${functionSource(TRANSLATOR_SOURCE, "collectNodes")}
+    const original = skippedByMarker;
+    skippedByMarker = (el) => { markerCalls++; return original(el); };
+    return {
+      collect: (root) => [...collectNodes(root)].map((n) => n.nodeValue),
+      walk: (root) => collectNodes(root, true),
+      observed, get markerCalls() { return markerCalls; },
+    };
+  })()`);
+
+test("分割する collectNodes は区切り用の null を返し、譲った後に付いた除外マーカーも候補ごとに確かめる", () => {
+  const api = loadCollect();
+  const box = fakeElement([fakeElement([fakeText("a")]), fakeElement([fakeText("b")])]);
+  const root = fakeElement([box]);
+  const walk = api.walk(root);
+  const got = [];
+  for (const node of walk) {
+    got.push(node && node.nodeValue);
+    if (node) box.marked = true; // 1 件返した後、展開済みの祖先へマーカーが付く
+  }
+  assert.equal(got.includes(null), true, "受理ノードと無関係に区切りを返す");
+  assert.deepEqual(got.filter(Boolean), ["a"]);
+});
+
+// 定期再走査の分割。yield は手動で解決し、時刻は 1 件ごとに区切り予算を超えるように進める。
+const loadRescan = () => vm.runInNewContext(`(() => {
+  let translating = true, runId = 1, rescanSeq = 0, io = {}, alive = true, t = 0;
+  const RESCAN_SLICE_MS = 8, ingested = [], commits = [], syncScans = [], resolvers = [];
+  const document = { body: {}, visibilityState: "visible" };
+  const performance = { now: () => (t += 10) };
+  const contextAlive = () => alive, ingest = (root, full) => syncScans.push(full);
+  let nodes = [];
+  function* collectNodes() { yield* nodes; }
+  const createIngestPass = () => ({ items: [] });
+  const ingestNode = (pass, node) => { pass.items.push(node.name); ingested.push(node.name); };
+  const commitIngestPass = (pass) => commits.push([...pass.items]);
+  const yieldToMain = () => new Promise((resolve) => resolvers.push(resolve));
+  ${functionSource(TRANSLATOR_SOURCE, "rescan")}
+  return {
+    rescan, ingested, commits, syncScans, document,
+    setNodes: (list) => { nodes = list; },
+    resume: async () => { resolvers.shift()(); await null; await null; },
+    get waiting() { return resolvers.length; },
+    stop: (kind) => {
+      if (kind === "translating") translating = false;
+      if (kind === "run") runId += 1;
+      if (kind === "io") io = null;
+      if (kind === "context") alive = false;
+    },
+  };
+})()`);
+
+const named = (name, isConnected = true) => ({ name, isConnected });
+
+test("定期再走査は区切りごとに確定して譲り、外れたノードを飛ばす", async () => {
+  const api = loadRescan();
+  const removed = named("b");
+  api.setNodes([named("a"), removed, null, named("c")]);
+  const done = api.rescan();
+  assert.deepEqual(Array.from(api.commits, (c) => [...c]), [["a"]], "譲る前に区切りを確定する");
+  removed.isConnected = false;
+  while (api.waiting) await api.resume();
+  await done;
+  assert.deepEqual([...api.ingested], ["a", "c"]);
+  assert.deepEqual(Array.from(api.commits, (c) => [...c]).flat(), ["a", "c"]);
+});
+
+test("定期再走査は譲っている間に停止・run 切替・新しい再走査があれば打ち切る", async () => {
+  for (const kind of ["translating", "run", "io", "context", "newer"]) {
+    const api = loadRescan();
+    api.setNodes([named("a"), named("b")]);
+    const done = api.rescan();
+    let newer = null;
+    if (kind === "newer") { api.setNodes([]); newer = api.rescan(); } else api.stop(kind);
+    await api.resume();
+    await done;
+    await newer;
+    assert.deepEqual([...api.ingested], ["a"], kind);
+    assert.equal(api.waiting, 0, kind);
+  }
+});
+
+test("非表示タブの定期再走査は分割せず同期で取り込む", async () => {
+  const api = loadRescan();
+  api.document.visibilityState = "hidden";
+  api.setNodes([named("a")]);
+  await api.rescan();
+  assert.deepEqual([...api.syncScans], [true]);
+  assert.deepEqual([...api.ingested], []);
+});
+
+test("collectNodes は除外マーカーの確認を走査の起点で1回だけ行う", () => {
+  const api = loadCollect();
+  const inner = fakeShadow([fakeElement([fakeText("shadow")])]);
+  const root = fakeElement([fakeElement([fakeText("a")]), fakeElement([fakeText("b")], { shadow: inner })]);
+  assert.deepEqual([...api.collect(root)], ["shadow", "b", "a"].reverse());
+  assert.equal(api.markerCalls, 1);
+});
+
+test("collectNodes は起点より上が除外なら何も返さず、shadow root の監視は登録する", () => {
+  const api = loadCollect();
+  const shadow = fakeShadow([fakeElement([fakeText("shadow")])]);
+  const root = fakeElement([fakeElement([fakeText("a")], { shadow })]);
+  fakeElement([root], { marked: true });
+  assert.deepEqual([...api.collect(root)], []);
+  assert.deepEqual([...api.observed], [shadow]);
+  assert.deepEqual([...api.collect(shadow)], [], "shadow root 起点は host 側のマーカーを辿る");
+});
+
+test("collectNodes は除外マーカーの付いた shadow host を枝刈りし、編集中の文は拾わない", () => {
+  const api = loadCollect();
+  const shadow = fakeShadow([fakeElement([fakeText("shadow")])]);
+  const root = fakeElement([
+    fakeElement([], { shadow, marked: true }),
+    fakeElement([fakeText("edit")], { editable: true }),
+    fakeElement([fakeText("ok")]),
+  ]);
+  assert.deepEqual([...api.collect(root)], ["ok"]);
+  assert.deepEqual([...api.observed], []);
+});
+
+test("collectNodes は起点が text のとき祖先の除外マーカーを確かめる", () => {
+  const api = loadCollect();
+  const plain = fakeText("plain");
+  fakeElement([plain]);
+  const excluded = fakeText("excluded");
+  fakeElement([fakeElement([excluded])], { marked: true });
+  assert.deepEqual([...api.collect(plain)], ["plain"]);
+  assert.deepEqual([...api.collect(excluded)], []);
+});
+
+const loadAttr = () => vm.runInNewContext(`(() => {
+    let translating = true, attrTimer = null, lastAttrFullScan = 0, pendingAttrRoots = new Set();
+    const zeroSizedBlocks = new Set(), clock = { t: 5000 }, timers = [], ingested = [], promoted = [];
+    let scheduled = 0, shadowScans = 0;
+    const Date = { now: () => clock.t };
+    const window = { setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; } };
+    const body = { nodeType: 1, parentNode: null, isConnected: true };
+    const document = { body, documentElement: { nodeType: 1, parentNode: null, isConnected: true } };
+    body.parentNode = document.documentElement;
+    const contextAlive = () => true, ingest = (el) => ingested.push(el), scheduleFlush = () => { scheduled++; };
+    const promoteSizedBlock = (block) => { promoted.push(block); return true; };
+    const ingestUnwatchedShadowHosts = () => { shadowScans++; };
+    ${functionSource(TRANSLATOR_SOURCE, "scheduleAttrReingest")}
+    ${functionSource(TRANSLATOR_SOURCE, "outermostConnected")}
+    ${functionSource(TRANSLATOR_SOURCE, "runAttrReingest")}
+    return {
+      body, clock, timers, ingested, promoted, zeroSizedBlocks,
+      add: scheduleAttrReingest,
+      fire: () => timers.shift().fn(),
+      stop: () => { translating = false; },
+      get scheduled() { return scheduled; }, get shadowScans() { return shadowScans; },
+    };
+  })()`);
+
+const attrChild = (api, parentNode = api.body, isConnected = true) => ({ nodeType: 1, parentNode, isConnected });
+
+test("属性の再走査は接続中の最も外側の要素だけを取り込む (shadow は host まで辿る)", () => {
+  const api = loadAttr();
+  const outer = attrChild(api);
+  const inner = attrChild(api, attrChild(api, outer));
+  const host = attrChild(api);
+  const inShadow = attrChild(api, { nodeType: 11, parentNode: null, host });
+  for (const el of [inner, outer, inShadow, host, attrChild(api, api.body, false)]) api.add(el);
+  assert.equal(api.timers.length, 1);
+  api.fire();
+  assert.deepEqual([...api.ingested], [outer, host]);
+  assert.equal(api.shadowScans, 0, "少数の変化では全体を確かめない");
+});
+
+test("大量の属性変化は body を走査せず各要素を取り込み、0×0 block と後付け shadow host を確かめる", () => {
+  const api = loadAttr();
+  const block = {};
+  api.zeroSizedBlocks.add(block);
+  const parent = attrChild(api);
+  const els = [parent, ...Array.from({ length: 30 }, () => attrChild(api, parent))];
+  for (const el of els) api.add(el);
+  api.fire();
+  assert.deepEqual([...api.ingested], [parent], "判定は絞り込み前の件数なので子孫を除いても重い経路");
+  assert.deepEqual([...api.promoted], [block]);
+  assert.equal(api.scheduled, 1);
+  assert.equal(api.shadowScans, 1);
+});
+
+test("毎秒1回の上限で待つ間は対象を捨てず、予約側でまとめて取り込む", () => {
+  const api = loadAttr();
+  const first = Array.from({ length: 31 }, () => attrChild(api));
+  for (const el of first) api.add(el);
+  api.fire();
+  api.clock.t += 400;
+  const second = Array.from({ length: 31 }, () => attrChild(api));
+  for (const el of second) api.add(el);
+  api.fire();
+  assert.equal(api.ingested.length, 31);
+  assert.equal(api.timers[0].ms, 600);
+  const late = attrChild(api);
+  api.add(late);
+  assert.equal(api.timers.length, 1, "予約中は重ねて張らない");
+  api.clock.t += 600;
+  api.fire();
+  assert.deepEqual([...api.ingested.slice(31)], [...second, late]);
+  assert.equal(api.shadowScans, 2);
+});
+
+test("body の属性変化は件数が少なくても body 走査を毎秒1回にする", () => {
+  const api = loadAttr();
+  api.add(api.body);
+  api.fire();
+  api.add(api.body);
+  api.add(attrChild(api));
+  api.fire();
+  assert.deepEqual([...api.ingested], [api.body]);
+  api.clock.t += 1000;
+  api.fire();
+  assert.deepEqual([...api.ingested], [api.body, api.body], "子は body 走査に含まれる");
+  api.add(attrChild(api));
+  api.stop();
+  api.fire();
+  assert.equal(api.ingested.length, 2, "停止後は取り込まない");
 });
 
 // ---- flush の例外耐性 ----
@@ -1385,6 +1653,7 @@ test("ページ全体を包むcustom element内で一度だけ作り直された
     ${functionSource(TRANSLATOR_SOURCE, "armScopeRetryTimer")}
     ${functionSource(TRANSLATOR_SOURCE, "flushScopeRetries")}
     ${functionSource(TRANSLATOR_SOURCE, "applyOne")}
+    const noteReplaced = () => {}; // 件数通知はこの再現の対象外
     // ingest のメモ一致経路と同じ判定 (競合中はページ側を優先し、再適用を予約する)。
     function ingestMemoHit(node) {
       const memo = translationMemo.get(memoKey(node.nodeValue, ""));
@@ -1849,4 +2118,33 @@ test("画像ホバー: coversVideo は VIDEO / shadow host 以外では style �
   const emptyHost = el("MY-CARD");
   emptyHost.shadowRoot = { elementsFromPoint: () => [emptyHost, outside], contains: () => false };
   assert.equal(api.coversVideo(emptyHost, 1, 1), false);
+});
+
+test("置換件数は間引いて累積値を送り、done 後と fatal 後は送らない", () => {
+  const sent = [], timers = [];
+  const api = vm.runInNewContext(`(() => {
+    let replacedCount = 0, countTimer = null, announced = false, fatal = null, translating = true;
+    const COUNT_REPORT_MS = 500, A = { TRANSLATION_PROGRESS: "TRANSLATION_PROGRESS" };
+    ${functionSource(TRANSLATOR_SOURCE, "noteReplaced")}
+    ${functionSource(TRANSLATOR_SOURCE, "notifyProgress")}
+    return { noteReplaced, done() { announced = true; notifyProgress("done"); }, restart() { announced = false; }, fail() { fatal = {}; } };
+  })()`, {
+    window: { setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout: id => { timers[id - 1] = null; } },
+    chrome: { runtime: { sendMessage: message => { sent.push([message.state, message.count]); } } },
+  });
+  api.noteReplaced();
+  api.noteReplaced();
+  assert.equal(timers.length, 1, "送信予約は 1 つだけ");
+  assert.equal(timers[0].ms, 500);
+  timers[0].fn();
+  assert.deepEqual(sent, [["count", 2]]);
+  api.noteReplaced();
+  api.done();
+  assert.deepEqual(sent.slice(1), [["count", 3], ["done", undefined]], "未送信分は done の前に送る");
+  api.noteReplaced();
+  assert.equal(timers.length, 2, "done 後は予約しない");
+  api.restart();
+  api.fail();
+  api.noteReplaced();
+  assert.equal(timers.length, 2, "fatal 後は予約しない");
 });

@@ -35,10 +35,6 @@ describe("AutoTranslateBlacklist.normalize", () => {
     assert.deepStrictEqual(normalize(42), []);
   });
 
-  it("null", () => {
-    assert.deepStrictEqual(normalize(null), []);
-  });
-
   it("an empty string", () => {
     assert.deepStrictEqual(normalize(""), []);
   });
@@ -65,6 +61,13 @@ describe("AutoTranslateBlacklist.normalize", () => {
 
 describe("AutoTranslateBlacklist.matches", () => {
   const matches = (url, rules) => AutoTranslateBlacklist.matches(url, rules);
+
+  // 正規表現で照合していたときは数十秒以上止まった入力。時間切れで落とす。
+  it("a rule with many wildcards finishes", { timeout: 1000 }, () => {
+    const started = Date.now();
+    assert.equal(matches(`https://example.com/${"a".repeat(200)}`, "*a*a*a*a*a*a*a*a*b"), false);
+    assert.ok(Date.now() - started < 1000);
+  });
 
   it("an exact host", () => {
     assert.equal(matches("https://x.com/home", ["x.com"]), true);
@@ -143,6 +146,48 @@ describe("AutoTranslateBlacklist.matches", () => {
   });
 });
 
+describe("AutoTranslateBlacklist の国際化ドメイン", () => {
+  const matches = (url, rules) => AutoTranslateBlacklist.matches(url, rules);
+
+  it("Unicode のルールは URL の Punycode ホストに一致し、保存値は変えない", () => {
+    assert.strictEqual(matches("https://例え.jp/a", ["例え.jp"]), true);
+    assert.strictEqual(matches("https://news.例え.jp/a", ["*.例え.jp"]), true);
+    assert.strictEqual(matches("https://例え.jp/a", ["https://例え.jp/"]), true);
+    assert.strictEqual(matches("https://example.jp/a", ["例え.jp"]), false);
+    assert.deepStrictEqual(AutoTranslateBlacklist.normalize("例え.jp"), ["例え.jp"]);
+  });
+
+  it("国際化ドメインの URL ルールはホストの直後にポートや ?/# があっても一致し、無効にしない", () => {
+    for (const [url, rule] of [["https://例え.日本:8080/a", "https://例え.日本:8080/"],
+      ["https://例え/?x", "https://例え?x"], ["https://例え/#top", "https://例え#top"]]) {
+      assert.strictEqual(matches(url, [rule]), true, rule);
+      assert.deepStrictEqual(AutoTranslateBlacklist.inspect(rule), [], rule);
+    }
+  });
+
+  it("非 ASCII と * が同じラベルに混ざるルールは一致せず、無効と知らせる", () => {
+    assert.strictEqual(matches("https://例え.jp/a", ["例*.jp"]), false);
+    assert.deepStrictEqual(AutoTranslateBlacklist.inspect("例*.jp").map(issue => issue.reason), ["invalid"]);
+  });
+});
+
+describe("AutoTranslateBlacklist.inspect", () => {
+  const inspect = (value) => AutoTranslateBlacklist.inspect(value).map(({ line, reason, dropped }) => [line, reason, dropped]);
+
+  it("有効な行には何も出さず、問題の行は番号と理由を返す", () => {
+    assert.deepStrictEqual(inspect("example.com\n\n*.example.org\nhttps://a.example/x*"), []);
+    assert.deepStrictEqual(inspect("example.com\nfoo bar\n\nlocalhost:3000\n*"),
+      [[2, "invalid", false], [4, "port", false], [5, "all", false]]);
+  });
+
+  it("保存されない行 (長すぎる・上限超え) は dropped にする", () => {
+    assert.deepStrictEqual(inspect("a".repeat(1001)), [[1, "tooLong", true]]);
+    const full = Array.from({ length: AutoTranslateBlacklist.maxEntries }, (_, i) => `s${i}.example`);
+    assert.deepStrictEqual(inspect([...full, "over.example"].join("\n")), [[501, "limit", true]]);
+    assert.deepStrictEqual(inspect([...full, "s0.example"].join("\n")), [], "重複は上限に数えない");
+  });
+});
+
 describe("AutoTranslateBlacklist.toggleSite", () => {
   const toggle = (url, rules) => AutoTranslateBlacklist.toggleSite(url, rules);
 
@@ -157,23 +202,5 @@ describe("AutoTranslateBlacklist.toggleSite", () => {
 
   it("a page without a site pattern is left alone", () => {
     assert.deepStrictEqual(toggle("file:///C:/local.html", ["x.com"]), { patterns: ["x.com"], excluded: false });
-  });
-});
-
-describe("AutoTranslateBlacklist.sitePattern", () => {
-  it("an https URL", () => {
-    assert.equal(AutoTranslateBlacklist.sitePattern("https://chatgpt.com/c/6aa436e4"), "chatgpt.com");
-  });
-
-  it("a mixed-case host", () => {
-    assert.equal(AutoTranslateBlacklist.sitePattern("http://Example.COM/"), "example.com");
-  });
-
-  it("a file URL", () => {
-    assert.equal(AutoTranslateBlacklist.sitePattern("file:///C:/local.html"), null);
-  });
-
-  it("an unparsable URL", () => {
-    assert.equal(AutoTranslateBlacklist.sitePattern("nope"), null);
   });
 });

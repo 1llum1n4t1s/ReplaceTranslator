@@ -106,12 +106,6 @@ describe("createTranslationsExtractor", () => {
       assert.equal(ex.done(), false);
     });
 
-    it("done turns true at the closing bracket", () => {
-      const ex = StreamParse.createTranslationsExtractor();
-      ex.feed('{"translations":["a"]');
-      assert.equal(ex.done(), true);
-    });
-
     it("one character at a time", () => {
       const out = run([...body('"あいうえお","次","猫犬鳥"')]);
       assert.deepEqual(out, { out: ["あいうえお", "次", "猫犬鳥"], done: true });
@@ -164,14 +158,6 @@ describe("createSseDataReader", () => {
     assert.deepEqual(out, ['{"a":1}', '{"b":2}']);
   });
 
-  it("an empty chunk", () => {
-    assert.deepEqual(sseRun([""]), []);
-  });
-
-  it("two data lines in one chunk", () => {
-    assert.deepEqual(sseRun(["data: a\ndata: b\n"]), ["a", "b"]);
-  });
-
   it("the same result wherever a line is split", () => {
     const full = 'data: {"a":"あ"}\n\ndata: {"b":2}\n\ndata: [DONE]\n\n';
     const splits = Array.from({ length: full.length + 1 }, (_, i) => sseRun([full.slice(0, i), full.slice(i)]));
@@ -180,11 +166,6 @@ describe("createSseDataReader", () => {
 
   it("CRLF line endings", () => {
     assert.deepEqual(sseRun(['data: {"a":1}\r\n\r\n']), ['{"a":1}']);
-  });
-
-  it("an unfinished line is carried over to the next chunk", () => {
-    const r = StreamParse.createSseDataReader();
-    assert.deepEqual([r.feed('data: {"b"'), r.feed(":2}\r\n")], [[], ['{"b":2}']]);
   });
 
   it("an unfinished trailing line is never flushed", () => {

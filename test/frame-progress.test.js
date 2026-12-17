@@ -25,6 +25,40 @@ const progressHarness = () => {
   return { h, send, relayed, clear, lastError };
 };
 
+test("置換件数はフレームごとの累積を合算して popup だけへ送り、完了したフレームと error 後は捨てる", async () => {
+  const p = progressHarness();
+  const popup = [];
+  p.h.context.chrome.runtime.sendMessage = async message => { popup.push([message.state, message.count]); };
+  const running = async () => (await p.h.send({ action: p.h.context.Actions.GET_STATE, tabId: TAB })).progress;
+  await p.send(0, "count", { count: 9 });
+  assert.deepEqual(popup, [], "progress を出していないフレームの件数は使わない");
+  await p.send(0, "progress");
+  await p.send(5, "progress");
+  popup.length = 0;
+  p.clear();
+  await p.send(0, "count", { count: 3 });
+  await p.send(5, "count", { count: 4 });
+  await p.send(0, "count", { count: 8 });
+  await p.send(0, "count", { count: "x" });
+  assert.deepEqual(popup, [["count", 3], ["count", 7], ["count", 12]]);
+  assert.deepEqual(p.h.partials, [], "FAB (content) へは中継しない");
+  assert.deepEqual(await running(), { count: 12 });
+  await p.send(0, "done");
+  popup.length = 0;
+  await p.send(0, "count", { count: 99 });
+  assert.deepEqual(popup, []);
+  await p.send(5, "done");
+  assert.equal(await running(), null);
+  // 同じフレームの新 run は件数を数え直す。
+  await p.send(0, "progress");
+  assert.deepEqual(await running(), { count: 4 });
+  await p.send(0, "error", { detail: { error: "network" } });
+  popup.length = 0;
+  await p.send(0, "count", { count: 1 });
+  assert.deepEqual(popup, []);
+  assert.equal(await running(), null);
+});
+
 test("SPA遷移: 同じフレームの done(partial) 後の progress は新runとして前ルートの partial を持ち越さない", async () => {
   const p = progressHarness();
   await p.send(0, "progress");

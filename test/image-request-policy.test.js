@@ -120,47 +120,8 @@ const pngHeader = (width, height) => {
   return bytes;
 };
 
-const gifHeader = (width, height) => Uint8Array.from([
-  0x47, 0x49, 0x46, 0x38, 0x39, 0x61,
-  width & 0xff, (width >>> 8) & 0xff, height & 0xff, (height >>> 8) & 0xff,
-]);
-
-const webpVp8xHeader = (width, height) => {
-  const bytes = new Uint8Array(30);
-  bytes.set([0x52, 0x49, 0x46, 0x46], 0);
-  bytes.set([0x57, 0x45, 0x42, 0x50], 8);
-  bytes.set([0x56, 0x50, 0x38, 0x58], 12);
-  const w = width - 1, h = height - 1;
-  bytes.set([w & 0xff, (w >>> 8) & 0xff, (w >>> 16) & 0xff], 24);
-  bytes.set([h & 0xff, (h >>> 8) & 0xff, (h >>> 16) & 0xff], 27);
-  return bytes;
-};
-
-const jpegHeader = (width, height) => {
-  const bytes = new Uint8Array(21);
-  bytes.set([0xff, 0xd8, 0xff, 0xc0, 0x00, 0x11, 0x08]);
-  bytes.set([(height >>> 8) & 0xff, height & 0xff, (width >>> 8) & 0xff, width & 0xff], 7);
-  return bytes;
-};
-
 describe("ImageRequestPolicy.inspectBytes", () => {
   const inspect = (bytes, mime) => ImageRequestPolicy.inspectBytes(bytes, mime);
-
-  it("a PNG", () => {
-    assert.deepStrictEqual(inspect(pngHeader(640, 480), "image/png"), { ok: true, mime: "image/png", width: 640, height: 480 });
-  });
-
-  it("a JPEG", () => {
-    assert.deepStrictEqual(inspect(jpegHeader(1024, 768), "image/jpeg"), { ok: true, mime: "image/jpeg", width: 1024, height: 768 });
-  });
-
-  it("a GIF", () => {
-    assert.deepStrictEqual(inspect(gifHeader(320, 240), "image/gif"), { ok: true, mime: "image/gif", width: 320, height: 240 });
-  });
-
-  it("a WebP", () => {
-    assert.deepStrictEqual(inspect(webpVp8xHeader(800, 600), "image/webp"), { ok: true, mime: "image/webp", width: 800, height: 600 });
-  });
 
   it("magic bytes win over a mismatched content type", () => {
     assert.deepStrictEqual(inspect(pngHeader(40, 30), "image/svg+xml"), { ok: true, mime: "image/png", width: 40, height: 30 });

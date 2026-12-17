@@ -447,12 +447,17 @@
       text: selText(sel), nodes: [sel.anchorNode, sel.anchorOffset, sel.focusNode, sel.focusOffset],
     };
   }
+  // 準備時と同じ選択のままか。変わった選択は送らない。
+  function matchesPrepared(sel, text, nodes) {
+    return Boolean(sel && nodes) && selText(sel) === text &&
+      sel.anchorNode === nodes[0] && sel.anchorOffset === nodes[1] &&
+      sel.focusNode === nodes[2] && sel.focusOffset === nodes[3];
+  }
   function onPendingSelectionChange() {
     if (!preparedSelection) return;
     const sel = deepSelection();
     const p = preparedSelection;
-    if (!sel || selText(sel) !== p.text || sel.anchorNode !== p.nodes[0] || sel.anchorOffset !== p.nodes[1] ||
-        sel.focusNode !== p.nodes[2] || sel.focusOffset !== p.nodes[3]) {
+    if (!matchesPrepared(sel, p.text, p.nodes)) {
       triggerSeq++;
       preparedSelection = null;
     }
@@ -468,9 +473,7 @@
     await flagsReady;
     if (dead || !contextAlive()) { shutdown(); return; }
     const current = deepSelection();
-    if (pending !== triggerSeq || !snapshot || !current || selText(current) !== text ||
-        current.anchorNode !== snapshot[0] || current.anchorOffset !== snapshot[1] ||
-        current.focusNode !== snapshot[2] || current.focusOffset !== snapshot[3]) return;
+    if (pending !== triggerSeq || !matchesPrepared(current, text, snapshot)) return;
     // 上限超過は API へ送らず理由を出す。インライン経路も含めてバブルで出す (インラインは累積保持で
     // 消えないため、一時的なエラー表示をページへ残さない)。
     if (text.length > MAX_SEL_CHARS) {

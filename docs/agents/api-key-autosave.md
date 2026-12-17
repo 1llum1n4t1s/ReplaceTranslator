@@ -1,8 +1,11 @@
 # API キー欄の自動保存
 
-`src/popup/popup.js` の `bindKeyAutosave` の契約（回帰テストは `test/popup-settings-save.test.js`）。
+`src/popup/popup.js` の `bindAutosave` の契約（API キー欄は `bindKeyAutosave`、カスタム指示欄も同じ仕組み。回帰テストは `test/popup-settings-save.test.js`）。
 
-- blur での保存は、入力された欄（`settingsDrafts` に入っている欄）だけに限る。反映前の空欄の blur で、保存済みキーを空文字で上書きしない。値が保存済みと同じなら保存せず draft だけ外す。
+- popup は外側クリックで閉じて blur を経ないことがあるため、保存の契機は「入力が約1秒止まったとき」「blur」「`pagehide`」の3つ。`storage.sync` の書込み上限（毎分120）は、1秒の間引きで欄あたり毎分60回以下に収まる。
+- 保存するのは、入力された欄（`settingsDrafts` に入っている欄）だけ。反映前の空欄で、保存済みキーを空文字で上書きしない。値が保存済みと同じなら保存しない。送信中の同じ値は二重に送らない。
+- 入力中の欄へ保存値（trim 後）を書き戻さない（カーソル移動・末尾改行の消失を防ぐ）。draft は欄を離れて保存が確定するまで残す。
+- モデル一覧の取得（`loadModels(true)`）とクイック翻訳の訳し直しは自動保存では呼ばず、値を変えて欄を離れたときに1回だけ呼ぶ（自動保存済みで blur 時点に差分が無くても呼ぶ）。
 - 保存成功時は `reflectKeys()` で、入力中でない欄へ保存済みキーを反映する。失敗時は再試行用に入力を残す。
 - 初期の `GET_STATE` が失敗したら、1秒間隔で最大3回再試行する（Service Worker 起動待ちの取りこぼし対策）。
 - 初期応答は古い可能性があるため、保存応答を正本にして `reflectAfterSaves` で反映する。

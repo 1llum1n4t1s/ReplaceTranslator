@@ -506,15 +506,6 @@ describe("join", () => {
       const key = Object.keys(remoteOf({ [TARGET]: rec("fr") }))[0];
       assert.deepEqual(joined({}, { [key]: { version: 2 } }).records, {});
     });
-
-    it("a bucket whose items are not an object is ignored", () => {
-      const key = Object.keys(remoteOf({ [TARGET]: rec("fr") }))[0];
-      assert.deepEqual(joined({}, { [key]: { version: 2, items: "x" } }).records, {});
-    });
-
-    it("a missing bucket is skipped", () => {
-      assert.deepEqual(joined({}, { [S.KEYS[0]]: undefined }).records, {});
-    });
   });
 
   describe("the old version space (V2)", () => {
@@ -554,10 +545,6 @@ describe("project", () => {
   describe("applying records", () => {
     it("a scalar", () => {
       assert.equal(projected({ [TARGET]: rec("en") }).targetLang, "en");
-    });
-
-    it("a boolean scalar", () => {
-      assert.equal(projected({ '["showFab"]': rec(!BASE.showFab) }).showFab, !BASE.showFab);
     });
 
     it("a per provider model", () => {

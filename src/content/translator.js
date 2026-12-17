@@ -90,11 +90,15 @@
   let attrTimer = null;                 // 属性駆動の再 ingest デバウンスタイマー
   let lastAttrFullScan = 0;
   let reingestTimers = [];              // scheduleReingest の遅延再走査タイマー群 (多重起動を畳む/停止時に解除)
+  let rescanSeq = 0;                    // 分割中の定期再走査の番号 (新しい再走査が始まったら古いものを打ち切る)
   let flushing = false;                 // flush 走行中フラグ (同時多発を直列化して 429 を抑える)
   let firstFlush = true;                // 初回 flush は即時(最初の訳を早く出す)、以降デバウンス
   let announced = false;                // 初回 done 通知済みか (以降のスクロール翻訳では戻さない)
   let announcedPartial = false;         // 直近の done に付けた partial の有無 (done 後の未訳の発生・解消を遷移時だけ再通知する)
   let fatal = null;                     // 致命的エラー (no_api_key) で全体中断
+  let replacedCount = 0;                // この run で訳文へ置き換えた Text ノード数 (popup の進捗表示用)
+  let countTimer = null;                // 件数通知の間引きタイマー
+  const COUNT_REPORT_MS = 500;
   let droppedTransient = 0;             // 一時エラー(429/503/通信)でリトライ枯渇し未訳のまま諦めたノード数 (run 単位)。done 時に partial 通知に使う
   let currentBatchSize = 0;
   let warmupLeft = 0;                   // 残り warm-up バッチ数 (>0 の間は小サイズで投げ TTF を縮める)
@@ -229,7 +233,8 @@
     return false;
   }
 
-  function accept(node) {
+  // markerChecked: 呼び出し側 (collectNodes) が親と各祖先の除外マーカーを確認済み。
+  function accept(node, markerChecked) {
     if (translatedNodes.has(node) || budgetSkippedNodes.has(node) || retryWaiting.has(node)) return false;
     const p = node.parentNode;
     if (!p || p.nodeType !== 1) return false;
@@ -237,7 +242,7 @@
     if (p.isContentEditable) return false;
     if (!shouldTranslateText(node.nodeValue)) return false;
     // 残った候補だけ除外マーカーを確認する (走査全体のコストを抑える)。shadow 内のテキストは host チェーンも遡る。
-    if (skippedByMarker(p)) return false;
+    if (!markerChecked && skippedByMarker(p)) return false;
     return true;
   }
 
@@ -464,17 +469,27 @@
   // droppedTransient に数えて done(partial) で正直に報告する (通常の件数・文字数予算 PAGE_MAX_TEXTS/CHARS は API へ送る一意要素単位で flush の chargePageBudget が数える)。
   const COLLECT_MAX_TEXTS = 50000;
   const COLLECT_MAX_VISITS = 300000;
-  function* collectNodes(root) {
+  // pausable=true (分割する再走査) では PAUSE_EVERY 訪問ごとに null を返し、受理ノードが続かない区間でも
+  // 呼び出し側が譲れるようにする。譲っている間に祖先へ除外マーカーが付いたりノードが除外内へ移ったりするので、
+  // そのときは候補ごとに accept がマーカーを確かめ直す。
+  const PAUSE_EVERY = 64;
+  function* collectNodes(root, pausable) {
     if (!root) return;
+    // 除外マーカーは起点より上 (祖先と shadow host 鎖) をここで 1 回だけ判定し、起点から下は走査中の
+    // matches(SKIP_CLOSEST) 枝刈りが受け持つ (SKIP_CLOSEST は結合子を持たないので closest と同じ結果)。
+    // 起点が除外内でも走査は続け、受理だけを止める (shadow root の監視登録と訪問数を変えない)。
+    const rootIsText = root.nodeType === 3; // 起点が text のときは枝刈りを通らないので accept が全部確かめる
+    const rootMarked = !rootIsText && skippedByMarker(root);
     const stack = [root];
     let visited = 0;
     let accepted = 0;
     while (stack.length) {
       if (accepted >= COLLECT_MAX_TEXTS || ++visited > COLLECT_MAX_VISITS) { droppedTransient++; return; }
+      if (pausable && visited % PAUSE_EVERY === 0) yield null;
       const node = stack.pop();
       const t = node.nodeType;
       if (t === 3) {                                                   // テキスト
-        if (accept(node)) { accepted++; yield node; }
+        if (!rootMarked && accept(node, !rootIsText && !pausable)) { accepted++; yield node; }
         continue;
       }
       if (t !== 1 && t !== 11) continue;                                  // 要素 or DocumentFragment(shadowRoot)
@@ -517,86 +532,103 @@
   //   可視化済みブロック内への追加 → 即キュー (動的追加の追従)
   function ingest(root, fullRecheck) {
     if (!io) return;
-    const toObserve = new Set();
+    const pass = createIngestPass(fullRecheck);
+    for (const node of collectNodes(root)) ingestNode(pass, node);
+    commitIngestPass(pass);
+  }
+
+  // 1 回の取り込み (分割時は 1 区切り) の作業状態。rect・文脈のキャッシュは await をまたいで使い回さない。
+  function createIngestPass(fullRecheck) {
     const metaCache = new Map(); // block→{near,y}: 同一ブロックの getBoundingClientRect 重複読みを避ける
-    const contextCache = new Map(); // block→前後 block の原文 preview。同一 ingest 内の重複走査を避ける
-    const metaOf = (block) => {
-      let m = metaCache.get(block);
-      if (m === undefined) { m = blockMeta(block); metaCache.set(block, m); }
-      return m;
+    return {
+      fullRecheck,
+      toObserve: new Set(),
+      contextCache: new Map(), // block→前後 block の原文 preview。同一 pass 内の重複走査を避ける
+      metaOf(block) {
+        let m = metaCache.get(block);
+        if (m === undefined) { m = blockMeta(block); metaCache.set(block, m); }
+        return m;
+      },
+      immediate: false,
+      dc: { collected: 0, memo: 0, flushedHit: 0, promoted: 0, near: 0, observe: 0, zero: 0 }, // 診断カウンタ
     };
-    let immediate = false;
-    const dc = { collected: 0, memo: 0, flushedHit: 0, promoted: 0, near: 0, observe: 0, zero: 0 }; // 診断カウンタ
-    for (const node of collectNodes(root)) {
-      dc.collected++;
-      // 既訳原文の再出現はブロック可視判定(getBoundingClientRect=reflow)/IO 登録/flush を経ずメモから訳文を同期適用する。
-      // 自己更新する時刻カスタム要素 (GitHub/Catalyst の <relative-time> 等) は open shadow DOM 内の span を
-      // ティッカーで毎回 replaceChildren(新 span) し直す = 我々が登録した shadow root の MutationObserver に childList で
-      // 届く。同一テキスト ("11 minutes ago" 等) を毎ティック ingest し直すと reflow/flush/progress が回り続け
-      // 「無限に翻訳を繰り返す」ように見える (= GitHub issue ページの「4 days ago / 11 minutes ago」)。同一原文は
-      // メモ適用なら API も reflow も無く、MO コールバック内の同期書き換えなのでペイント前に訳文へ戻りちらつかない。
-      // 原文が実際に変化したとき (時刻が進んで "12 minutes ago" 等) はメモミス → 下の通常経路で訳す (翻訳を維持する)。
-      const block = blockAncestor(node);
-      // 文脈 (前後 block / 隣接テキストの走査) は重いので必要になった分岐でだけ計算する。
-      // memoTexts に原文が無ければメモには当たらないことが確定する → ここでは計算せず、enqueue する分岐で
-      // contextOf() を呼ぶ (画面外の監視中ブロックは IO 発火時に onIntersect 側で計算されるので、ここでは捨てていた)。
-      // contextOf は ingest 内の contextCache (block ごとの snapshot) を使う。enqueue の内蔵フォールバックに
-      // 任せるとノードごとに snapshot を取り直して重くなるため、enqueue へは必ず文字列を渡す。
-      const contextOf = () => {
-        if (isNmtProvider()) return ""; // NMT は文脈を送らない (exact-text 経路)
-        let snapshot = contextCache.get(block);
-        if (!snapshot) { snapshot = blockContextSnapshot(block); contextCache.set(block, snapshot); }
-        return translationContext(node, block, snapshot);
-      };
-      let context = null; // null = 未計算
-      let memo;
-      if (memoTexts.has(node.nodeValue)) {
-        // メモに当たり得る原文だけ、従来どおり文脈を計算してメモを引く。
-        context = contextOf();
-        memo = translationMemo.get(memoKey(node.nodeValue, context));
-      }
-      if (memo !== undefined) {
-        // ページが訳文への反応として同じ custom element 内の Text ノードを原文で作り直した場合は、ページ側を優先する。
-        // translatedNodes に残すため同じノードを再キューせず、別テキストやクールダウン後の更新は通常どおり翻訳できる。
-        if (scopeWriteIsRecent(node, node.nodeValue)) {
-          translatedNodes.add(node);
-          scheduleScopeRetry(node, node.nodeValue, context); // 一度きりの再描画ならクールダウン後に訳文へ戻す
-        } else applyOne({ node, text: node.nodeValue, context }, memo);
-        dc.memo++;
-        continue;
-      }
-      // ここから先で文脈が要るのは enqueue する 2 分岐だけ (メモ照会で計算済みならそれを再利用する)。
-      // キュー中・送信中のノードは enqueue 冒頭ガードで必ず捨てられる (accept が translatedNodes / budgetSkippedNodes を除外済み)。
-      // rect・文脈の計算を省き、scheduleFlush の呼び出しだけ従来どおり残す。
-      if (flushedBlocks.has(block) && queuedNodes.has(node)) { immediate = true; dc.flushedHit++; continue; }
-      if (flushedBlocks.has(block)) { enqueue(node, metaOf(block).y, context !== null ? context : contextOf()); immediate = true; dc.flushedHit++; continue; }
-      if (observedBlocks.has(block)) {
-        // 監視中ブロックは原則 IO 発火待ちで rect を読まない(性能)。例外1: 初回 0×0 で observe した block は
-        // 高さが付いて near 化したか毎回再評価する(0×0→サイズ付与の in-viewport 遷移は IO が発火しないことが
-        // あるため)。例外2: fullRecheck (scheduleReingest の定期再走査・350〜12000ms に最大6回) 時は、
-        // 0×0 でなかった block も含め near 化したか再評価する。初回計測時に非 0×0 でも「近傍の要素がまだ描画/
-        // 確定していない一時的なレイアウト」のせいで最終位置より下に見え near=false と判定されることがあり
-        // (例: 上にあるローディングプレースホルダが後で縮む)、この class の block は zeroSizedBlocks に入らず
-        // ResizeObserver の恩恵を受けないため、IO の自然な再発火 (実質スクロール待ち) に取り残されてしまう
-        // (「DOM は読み込み済みなのにスクロールしないと翻訳が始まらない」の主因)。定期再走査に限定して
-        // 再評価することで、高頻度な MutationObserver 起因の ingest は従来どおり rect を読まず性能を維持しつつ
-        // この取りこぼしを解消する。promoteSizedBlock がその block の全ノードを enqueue する。
-        if ((zeroSizedBlocks.has(block) || fullRecheck) && promoteSizedBlock(block, metaOf(block))) { immediate = true; dc.promoted++; }
-        continue;
-      }
-      const meta = metaOf(block);
-      if (meta.near) {
-        // 既に可視(+先読み)圏内 → IO の初期通知に頼らず即翻訳に回す(スクロールしないと訳されない問題の解消)
-        flushedBlocks.add(block);
-        observedBlocks.add(block);
-        enqueue(node, meta.y, context !== null ? context : contextOf());
-        immediate = true;
-        dc.near++;
-      } else {
-        toObserve.add(block);
-        if (meta.zeroSized) dc.zero++;
-      }
+  }
+
+  function ingestNode(pass, node) {
+    const { dc, contextCache } = pass;
+    dc.collected++;
+    // 既訳原文の再出現はブロック可視判定(getBoundingClientRect=reflow)/IO 登録/flush を経ずメモから訳文を同期適用する。
+    // 自己更新する時刻カスタム要素 (GitHub/Catalyst の <relative-time> 等) は open shadow DOM 内の span を
+    // ティッカーで毎回 replaceChildren(新 span) し直す = 我々が登録した shadow root の MutationObserver に childList で
+    // 届く。同一テキスト ("11 minutes ago" 等) を毎ティック ingest し直すと reflow/flush/progress が回り続け
+    // 「無限に翻訳を繰り返す」ように見える (= GitHub issue ページの「4 days ago / 11 minutes ago」)。同一原文は
+    // メモ適用なら API も reflow も無く、MO コールバック内の同期書き換えなのでペイント前に訳文へ戻りちらつかない。
+    // 原文が実際に変化したとき (時刻が進んで "12 minutes ago" 等) はメモミス → 下の通常経路で訳す (翻訳を維持する)。
+    const block = blockAncestor(node);
+    // 文脈 (前後 block / 隣接テキストの走査) は重いので必要になった分岐でだけ計算する。
+    // memoTexts に原文が無ければメモには当たらないことが確定する → ここでは計算せず、enqueue する分岐で
+    // contextOf() を呼ぶ (画面外の監視中ブロックは IO 発火時に onIntersect 側で計算されるので、ここでは捨てていた)。
+    // contextOf は pass の contextCache (block ごとの snapshot) を使う。enqueue の内蔵フォールバックに
+    // 任せるとノードごとに snapshot を取り直して重くなるため、enqueue へは必ず文字列を渡す。
+    const contextOf = () => {
+      if (isNmtProvider()) return ""; // NMT は文脈を送らない (exact-text 経路)
+      let snapshot = contextCache.get(block);
+      if (!snapshot) { snapshot = blockContextSnapshot(block); contextCache.set(block, snapshot); }
+      return translationContext(node, block, snapshot);
+    };
+    let context = null; // null = 未計算
+    let memo;
+    if (memoTexts.has(node.nodeValue)) {
+      // メモに当たり得る原文だけ、従来どおり文脈を計算してメモを引く。
+      context = contextOf();
+      memo = translationMemo.get(memoKey(node.nodeValue, context));
     }
+    if (memo !== undefined) {
+      // ページが訳文への反応として同じ custom element 内の Text ノードを原文で作り直した場合は、ページ側を優先する。
+      // translatedNodes に残すため同じノードを再キューせず、別テキストやクールダウン後の更新は通常どおり翻訳できる。
+      if (scopeWriteIsRecent(node, node.nodeValue)) {
+        translatedNodes.add(node);
+        scheduleScopeRetry(node, node.nodeValue, context); // 一度きりの再描画ならクールダウン後に訳文へ戻す
+      } else applyOne({ node, text: node.nodeValue, context }, memo);
+      dc.memo++;
+      return;
+    }
+    // ここから先で文脈が要るのは enqueue する 2 分岐だけ (メモ照会で計算済みならそれを再利用する)。
+    // キュー中・送信中のノードは enqueue 冒頭ガードで必ず捨てられる (accept が translatedNodes / budgetSkippedNodes を除外済み)。
+    // rect・文脈の計算を省き、scheduleFlush の呼び出しだけ従来どおり残す。
+    if (flushedBlocks.has(block) && queuedNodes.has(node)) { pass.immediate = true; dc.flushedHit++; return; }
+    if (flushedBlocks.has(block)) { enqueue(node, pass.metaOf(block).y, context !== null ? context : contextOf()); pass.immediate = true; dc.flushedHit++; return; }
+    if (observedBlocks.has(block)) {
+      // 監視中ブロックは原則 IO 発火待ちで rect を読まない(性能)。例外1: 初回 0×0 で observe した block は
+      // 高さが付いて near 化したか毎回再評価する(0×0→サイズ付与の in-viewport 遷移は IO が発火しないことが
+      // あるため)。例外2: fullRecheck (scheduleReingest の定期再走査・350〜12000ms に最大6回) 時は、
+      // 0×0 でなかった block も含め near 化したか再評価する。初回計測時に非 0×0 でも「近傍の要素がまだ描画/
+      // 確定していない一時的なレイアウト」のせいで最終位置より下に見え near=false と判定されることがあり
+      // (例: 上にあるローディングプレースホルダが後で縮む)、この class の block は zeroSizedBlocks に入らず
+      // ResizeObserver の恩恵を受けないため、IO の自然な再発火 (実質スクロール待ち) に取り残されてしまう
+      // (「DOM は読み込み済みなのにスクロールしないと翻訳が始まらない」の主因)。定期再走査に限定して
+      // 再評価することで、高頻度な MutationObserver 起因の ingest は従来どおり rect を読まず性能を維持しつつ
+      // この取りこぼしを解消する。promoteSizedBlock がその block の全ノードを enqueue する。
+      if ((zeroSizedBlocks.has(block) || pass.fullRecheck) && promoteSizedBlock(block, pass.metaOf(block))) { pass.immediate = true; dc.promoted++; }
+      return;
+    }
+    const meta = pass.metaOf(block);
+    if (meta.near) {
+      // 既に可視(+先読み)圏内 → IO の初期通知に頼らず即翻訳に回す(スクロールしないと訳されない問題の解消)
+      flushedBlocks.add(block);
+      observedBlocks.add(block);
+      enqueue(node, meta.y, context !== null ? context : contextOf());
+      pass.immediate = true;
+      dc.near++;
+    } else {
+      pass.toObserve.add(block);
+      if (meta.zeroSized) dc.zero++;
+    }
+  }
+
+  // pass で集めた画面外 block を監視に登録し、積んだものがあれば flush を予約する。
+  function commitIngestPass(pass) {
+    const { toObserve, dc } = pass;
     dc.observe = toObserve.size;
     for (const block of toObserve) {
       observedBlocks.add(block);
@@ -604,13 +636,47 @@
       // 初回 0×0 の block は遅延描画で後から高さが付く可能性 → ResizeObserver で能動監視し、
       // サイズ確定した瞬間に onResize→promoteSizedBlock で即取り込む(IO 再発火に依存しない)。
       // ZEROSIZE_CAP で監視数を上限化(仮想化リストの 0×0 大量生成で RO が無制限に増えるのを防ぐ)。
-      if (metaOf(block).zeroSized && !zeroSizedBlocks.has(block) && zeroSizedBlocks.size < ZEROSIZE_CAP) {
+      if (pass.metaOf(block).zeroSized && !zeroSizedBlocks.has(block) && zeroSizedBlocks.size < ZEROSIZE_CAP) {
         zeroSizedBlocks.add(block);
         if (ro) { try { ro.observe(block); } catch (_e) { /* noop */ } }
       }
     }
     if (rtDebug) dbg("ingest", JSON.stringify(dc), "queue=", queue.length); // JSON.stringify を無効時に評価しない
-    if (immediate) scheduleFlush();
+    if (pass.immediate) scheduleFlush();
+  }
+
+  // 入力と描画に譲る。scheduler.yield が無い版 (Chrome 129 未満) は setTimeout(0)。
+  function yieldToMain() {
+    const scheduler = globalThis.scheduler;
+    if (scheduler && typeof scheduler.yield === "function") return scheduler.yield();
+    return new Promise((resolve) => window.setTimeout(resolve, 0));
+  }
+
+  // 定期再走査は大きいページで数百 ms の塊になるため、RESCAN_SLICE_MS ごとに区切りを確定して譲る。
+  // ペイント前の同期適用が要る MutationObserver 経路は分割しない。非表示タブはタイマーが 1 秒に 1 回へ
+  // 絞られて終わらなくなり、譲る相手の描画も無いので、まとめて走る。
+  const RESCAN_SLICE_MS = 8;
+  async function rescan() {
+    if (!io) return;
+    const body = document.body || document.documentElement;
+    const seq = ++rescanSeq;
+    if (document.visibilityState === "hidden") { ingest(body, true); return; }
+    const run = runId;
+    let pass = createIngestPass(true);
+    let resumed = false;
+    let sliceStart = performance.now();
+    for (const node of collectNodes(body, true)) {
+      // 譲った後は、その間に DOM から外れたノードを飛ばす。
+      if (node && (!resumed || node.isConnected)) ingestNode(pass, node);
+      if (performance.now() - sliceStart < RESCAN_SLICE_MS) continue;
+      commitIngestPass(pass);
+      await yieldToMain();
+      if (seq !== rescanSeq || run !== runId || !translating || !io || !contextAlive()) return;
+      pass = createIngestPass(true);
+      resumed = true;
+      sliceStart = performance.now();
+    }
+    commitIngestPass(pass);
   }
 
   // collectNodes() が accept() 済みノードだけを返すため、ここでは再検証しない (二重 accept=closest 走査の回避)。
@@ -724,11 +790,21 @@
     if (nv !== item.text && nv !== writtenValue.get(item.node)) return;
     translatedNodes.add(item.node);
     if (typeof t === "string" && t.length > 0 && t !== item.text && t !== nv) {
-      if (!originalMap.has(item.node)) originalMap.set(item.node, item.text);
+      if (!originalMap.has(item.node)) { originalMap.set(item.node, item.text); noteReplaced(); }
       item.node.nodeValue = t;
       writtenValue.set(item.node, t); // 我々が書いた値を記録 (ページの後続書き換えと判別する)
       noteScopeWrite(item.node, item.text);
     }
+  }
+  // popup の「翻訳中」表示へ、置き換えた累積件数を知らせる。送信は COUNT_REPORT_MS に 1 回まで。
+  // done 後 (スクロール翻訳) と fatal 後は送らない。done 直前の未送信分は notifyProgress が先に流す。
+  function noteReplaced() {
+    replacedCount++;
+    if (announced || fatal || countTimer) return;
+    countTimer = window.setTimeout(() => {
+      countTimer = null;
+      if (translating && !announced && !fatal) notifyProgress("count", { count: replacedCount });
+    }, COUNT_REPORT_MS);
   }
   function batchMembers(item) {
     return item && Array.isArray(item.members) ? item.members : (item ? [item] : []);
@@ -751,9 +827,7 @@
   function releaseBatchItem(item) {
     for (const member of batchMembers(item)) {
       queuedNodes.delete(member.node);
-      if (member.node.isConnected && member.node.nodeValue !== member.text && !translatedNodes.has(member.node)) {
-        enqueue(member.node, member._y);
-      }
+      if (isRewritten(member)) enqueue(member.node, member._y);
     }
   }
   // バッチ全体に適用 (最終確定)。streaming で既に適用済みのノードは nodeValue 不一致で applyOne がスキップする。
@@ -813,7 +887,7 @@
     }
     for (const group of batch) {
       for (const b of batchMembers(group)) {
-        if (!b.node.isConnected || b.node.nodeValue !== b.text || translatedNodes.has(b.node)) continue;
+        if (!isPendingOriginal(b)) continue;
         // 再キュー上限を超えて諦めたノードは未訳のまま残る。transient drop と同様に数え、
         // done を partial で正直に通知する (「完了なのに一部未訳」の無言化を防ぐ)。
         if (attemptedCount === 1 || (b.incompleteRetry || 0) >= INCOMPLETE_REQUEUE_MAX) {
@@ -847,7 +921,7 @@
       returnUnsent(batch);
       return "stall";
     }
-    const members = batch.flatMap(batchMembers).filter((b) => b.node.isConnected && b.node.nodeValue === b.text && !translatedNodes.has(b.node));
+    const members = batch.flatMap(batchMembers).filter(isPendingOriginal);
     const retryable = attemptedCount > min && members.every((b) => (b.timeoutRetry || 0) < TIMEOUT_REQUEUE_MAX && !b.transientRetry);
     for (const b of members) {
       if (!retryable) { holdForRetry(b); continue; }
@@ -885,6 +959,10 @@
   }
 
   // 切断されておらず訳済みでもないのに、キューに積んだ時から文言が変わったノード。
+  // 原文のまま未訳で、まだ送る対象か。
+  function isPendingOriginal(it) {
+    return it.node.isConnected && it.node.nodeValue === it.text && !translatedNodes.has(it.node);
+  }
   function isRewritten(it) {
     return it.node.isConnected && it.node.nodeValue !== it.text && !translatedNodes.has(it.node);
   }
@@ -904,7 +982,7 @@
   // 一時エラーで諦めた item を再送待ちに入れる。回数上限 (TRANSIENT_RETRY_DELAYS_MS の長さ) を超えたら恒久未訳。
   function holdForRetry(item) {
     // 切断済み・文言が変わった・訳済みのノードは待機に入れない (文言が変わったものは通常経路が取り込む)。
-    if (!item.node.isConnected || item.node.nodeValue !== item.text || translatedNodes.has(item.node)) return;
+    if (!isPendingOriginal(item)) return;
     const n = item.transientRetry || 0;
     if (n >= TRANSIENT_RETRY_DELAYS_MS.length) {
       translatedNodes.add(item.node);
@@ -946,7 +1024,7 @@
     for (const [node, it] of retryWaiting) {
       if (it.retryDue > now) continue;
       retryWaiting.delete(node);
-      if (!node.isConnected || node.nodeValue !== it.text || translatedNodes.has(node)) continue;
+      if (!isPendingOriginal(it)) continue;
       it.transientRetry = (it.transientRetry || 0) + 1;
       queuedNodes.add(node);
       queue.push(it);
@@ -1094,7 +1172,7 @@
     const rewritten = new Map();
     for (const x of queue.splice(0, queue.length)) {
       if (seen.has(x.node)) continue;
-      if (x.node.isConnected && x.node.nodeValue === x.text && !translatedNodes.has(x.node)) {
+      if (isPendingOriginal(x)) {
         seen.add(x.node); pending.push(x);
       } else {
         // 陳腐化 (切断/書換済/翻訳済) で捨てるノードは queuedNodes からも外す。残したままだと
@@ -1206,6 +1284,11 @@
   }
 
   function notifyProgress(state, extra) {
+    if (state === "done" && countTimer) {
+      window.clearTimeout(countTimer);
+      countTimer = null;
+      notifyProgress("count", { count: replacedCount });
+    }
     try {
       // callback 省略の sendMessage は Promise を返す。受信側不在 (SW 起動の隙間等) の reject は
       // 同期 catch では拾えず unhandled rejection になるので、戻り Promise にも .catch を付けて無視する。
@@ -1227,11 +1310,7 @@
       // entry.boundingClientRect は IO 仕様上常に存在し追加読みなし。万一欠落時のみ block を実測フォールバック
       // (0 固定だと画面下部の block が y=sy で上位に誤ソートされるのを防ぐ)。
       const y = (entry.boundingClientRect ? entry.boundingClientRect.top : block.getBoundingClientRect().top) + sy;
-      const snapshot = isNmtProvider() ? null : blockContextSnapshot(block);
-      for (const node of collectNodes(block)) {
-        enqueue(node, y, snapshot ? translationContext(node, block, snapshot) : "");
-        added = true;
-      }
+      if (enqueueBlockNodes(block, y)) added = true;
     }
     if (added) scheduleFlush();
   }
@@ -1263,12 +1342,17 @@
     if (!m.near) return false;             // サイズは付いたが画面外 → IO(スクロール発火)に委ねる(io.observe 済み)
     if (io) { try { io.unobserve(block); } catch (_e) { /* noop */ } } // IO 後発火による二重取り込みを止める
     flushedBlocks.add(block);              // 以後この block 内の動的追加も即取り込み(冪等)
+    return enqueueBlockNodes(block, m.y);
+  }
+
+  // block 内の未訳ノードを文脈付きで積む (collectNodes は既訳ノードを accept で弾く)。戻り値: 1 件でも積んだか。
+  function enqueueBlockNodes(block, y) {
     let added = false;
     const snapshot = isNmtProvider() ? null : blockContextSnapshot(block);
     for (const node of collectNodes(block)) {
-      enqueue(node, m.y, snapshot ? translationContext(node, block, snapshot) : "");
+      enqueue(node, y, snapshot ? translationContext(node, block, snapshot) : "");
       added = true;
-    } // collectNodes は既訳ノードを accept で弾く
+    }
     return added;
   }
 
@@ -1380,39 +1464,66 @@
     }
   }
 
-  // 属性駆動の再 ingest。高頻度な属性変化を 250ms に集約し、ためた要素 (および IO 盲点対策で body 全体) を
-  // 取り込み直す。子孫関係でネストした要素は ingest の skip 判定で二重処理にならない。
+  // 属性駆動の再 ingest。高頻度な属性変化を 250ms に集約し、ためた要素の配下だけを取り込み直す。
   function scheduleAttrReingest(el) {
     if (el) pendingAttrRoots.add(el);
-    if (attrTimer) return;
-    attrTimer = window.setTimeout(() => {
-      attrTimer = null;
-      const roots = pendingAttrRoots;
-      pendingAttrRoots = new Set();
-      if (!translating || !contextAlive()) return;
-      // 属性変化が多発するページ (アニメ/ホバーで class が頻繁に変わる) でも、body全走査は毎秒1回まで。
-      if (roots.size > 30) {
-        const now = Date.now();
-        if (now - lastAttrFullScan >= 1000) {
-          lastAttrFullScan = now;
-          ingest(document.body || document.documentElement);
-        } else {
-          // スロットル中に退避済み集合を捨てるだけだと、以後属性変化が止まったとき今回ぶんの表示切替を
-          // 永久に取りこぼす。残り時間後に body 全走査を 1 回予約して確実に拾う (待機中に溜まった分も畳まれる)。
-          attrTimer = window.setTimeout(() => {
-            attrTimer = null;
-            if (!translating || !contextAlive()) return;
-            lastAttrFullScan = Date.now();
-            pendingAttrRoots = new Set();
-            ingest(document.body || document.documentElement);
-          }, Math.max(50, 1000 - (now - lastAttrFullScan)));
-        }
+    if (!attrTimer) attrTimer = window.setTimeout(runAttrReingest, 250);
+  }
+
+  // 走査の起点を絞る: DOM から外れた要素と、祖先 (shadow root は host へ辿る) も対象にある要素を除く。
+  function outermostConnected(els) {
+    const roots = new Set();
+    for (const el of els) {
+      if (!el || !el.isConnected) continue;
+      let up = el.parentNode;
+      while (up && !els.has(up)) up = up.nodeType === 11 ? up.host : up.parentNode;
+      if (!up) roots.add(el);
+    }
+    return roots;
+  }
+
+  function runAttrReingest() {
+    attrTimer = null;
+    // 置き去りのスクリプトは MutationObserver が生きたままなので、対象を溜め続けないよう捨てて戻る。
+    if (!translating || !contextAlive()) { pendingAttrRoots = new Set(); return; }
+    const bulk = pendingAttrRoots.size > 30; // 絞り込み前の件数で決める (大量変化は下の軽い補完も要る)
+    const roots = outermostConnected(pendingAttrRoots);
+    const body = document.body || document.documentElement;
+    const whole = roots.has(body) || roots.has(document.documentElement);
+    // 属性変化が多発するページ (アニメ/ホバーで class が頻繁に変わる) でも、大量変化と body 全走査は毎秒1回まで。
+    if (bulk || whole) {
+      const wait = 1000 - (Date.now() - lastAttrFullScan);
+      if (wait > 0) {
+        // 集合は残して残り時間後に予約する (待機中に溜まった分も畳まれる。捨てると表示切替を取りこぼす)。
+        attrTimer = window.setTimeout(runAttrReingest, Math.max(50, wait));
         return;
       }
-      for (const r of roots) {
-        if (r && r.isConnected) ingest(r);
-      }
-    }, 250);
+      lastAttrFullScan = Date.now();
+    }
+    pendingAttrRoots = new Set();
+    if (whole) { ingest(body); return; }
+    for (const r of roots) ingest(r);
+    if (!bulk) return;
+    // 変化した要素の外で起きる 2 つ (0×0 block のサイズ確定と後付けの shadow root) だけは全体を軽く確かめる。
+    let added = false;
+    for (const block of zeroSizedBlocks) { if (promoteSizedBlock(block)) added = true; } // 外れた block の掃除も兼ねる
+    if (added) scheduleFlush();
+    ingestUnwatchedShadowHosts(body);
+  }
+
+  // scope 配下で未監視の shadow root を持つ host だけを取り込む (テキストは走査せず shadowRoot の有無だけを見る)。
+  // 監視済みの root は中の host を続けて調べる。未監視の host の中は ingest が歩く。
+  function ingestUnwatchedShadowHosts(scope) {
+    ingestUnwatchedShadowHost(scope);
+    for (const el of scope.querySelectorAll("*")) ingestUnwatchedShadowHost(el);
+  }
+
+  function ingestUnwatchedShadowHost(el) {
+    const shadow = el.shadowRoot;
+    if (!shadow) return;
+    if (observedShadowRoots.has(shadow)) ingestUnwatchedShadowHosts(shadow);
+    // 除外マーカーが付いた host は collectNodes が枝刈りして監視登録しないため、毎回 ingest しないよう先に除く。
+    else if (!el.matches(SKIP_CLOSEST)) ingest(el);
   }
 
   // 初回翻訳 / SPA 遷移後はコンテンツが段階的に描画されるので、REINGEST_DELAYS の各時点で全体を取り込み直す。
@@ -1424,7 +1535,7 @@
       window.setTimeout(() => {
         if (!translating || !contextAlive()) return;
         sweepZeroSized(); // DOM から外れた 0×0 block の RO 監視を回収(リーク上限)
-        ingest(document.body || document.documentElement, true); // fullRecheck: 非 0×0 だが near 化した block も拾う
+        void rescan(); // body 全体を fullRecheck で取り込み直す (非 0×0 だが near 化した block も拾う)
       }, delay)
     );
   }
@@ -1456,6 +1567,7 @@
     zeroSizedBlocks = new Set();
     if (flushTimer) { window.clearTimeout(flushTimer); flushTimer = null; }
     if (attrTimer) { window.clearTimeout(attrTimer); attrTimer = null; }
+    if (countTimer) { window.clearTimeout(countTimer); countTimer = null; }
     lastAttrFullScan = 0;
     pendingAttrRoots = new Set();
     for (const id of reingestTimers) window.clearTimeout(id);
@@ -1606,6 +1718,7 @@
     const myRun = runId;
     announced = false;
     announcedPartial = false;
+    replacedCount = 0;
     fatal = null;
     droppedTransient = 0;
     clearRetryWaiting();

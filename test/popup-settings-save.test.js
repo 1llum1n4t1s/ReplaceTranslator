@@ -23,7 +23,10 @@ const startupHarness = ({ keyWarning = false } = {}) => {
     i18n: { getUILanguage: () => uiLanguage } };
   const document = { activeElement: null, createElement: () => ({ textContent: "" }) };
   const navigator = {}; // クイック翻訳のコピー (navigator.clipboard) をテストごとに差し替える
-  const window = { setTimeout: fn => { const id = ++nextTimer; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id) };
+  const windowListeners = {};
+  const modelLoads = []; // loadModels(force) の呼び出し
+  const window = { setTimeout: fn => { const id = ++nextTimer; timers.set(id, fn); return id; }, clearTimeout: id => timers.delete(id),
+    addEventListener(event, fn) { windowListeners[event] = fn; } };
   const state = { settings: SettingsSchema.normalize({}) };
   const element = id => {
     if (!controls.has(id)) {
@@ -51,16 +54,18 @@ const startupHarness = ({ keyWarning = false } = {}) => {
     ${keys}
     ${common}
     ${quick}
-    return { save, reflect, saveBlacklist, addCurrentSiteToBlacklist, bindKeyAutosave, setupQuickTranslate, bind() { ${listeners} }, start() { ${startup} } };
+    return { save, reflect, saveBlacklist, addCurrentSiteToBlacklist, applyAutoTranslate, bindKeyAutosave, setupQuickTranslate, bind() { ${listeners} }, start() { ${startup} } };
   })()`, { state, SettingsSchema, AutoTranslateBlacklist, Providers: { ids: ["openai", "xai"], get: id => Providers.get(id) },
     Actions: { APPLY_SETTINGS: "APPLY_SETTINGS", GET_STATE: "GET_STATE", TRANSLATE_BATCH: "TRANSLATE_BATCH" }, $: element,
+    injectErrorText: () => "error",
     chrome,
     getActiveTab: async () => ({ id: 1, url: "https://chatgpt.com/c/6aa436e4-b728-83ee-b1c1-c7d62b8379cb" }),
     document, navigator, window,
     msg: key => key, setStatus: text => { statuses.push(text); element("status").textContent = text; }, errorText: () => "error", renderProviderList: () => {},
-    updateKeyWarning: () => {}, updateQtDir: () => { directionUpdates++; }, loadModels: () => {},
+    updateKeyWarning: () => {}, updateQtDir: () => { directionUpdates++; }, loadModels: force => { if (force) modelLoads.push(force); },
+    shownProvider: () => state.settings.provider,
   });
-  return { api, state, element, requests, statuses, document, navigator, timers, chrome, get directionUpdates() { return directionUpdates; },
+  return { api, state, element, requests, statuses, document, navigator, timers, chrome, windowListeners, modelLoads, get directionUpdates() { return directionUpdates; },
     runTimers() { const pending = [...timers.values()]; timers.clear(); pending.forEach(fn => fn()); } };
 };
 
@@ -79,20 +84,6 @@ test("方言の選択肢は日本語の翻訳先だけに表示し、言語変�
   h.state.settings.targetLang = "ja";
   h.api.reflect();
   assert.equal(h.element("translation-style").value, "osaka");
-});
-
-test("ギャル文字の選択肢も日本語の翻訳先だけに表示し、保存値を保持する", () => {
-  const h = startupHarness();
-  h.state.settings = SettingsSchema.normalize({ targetLang: "ja", translationStyle: "gyaru" });
-  h.api.reflect();
-  assert.equal(h.element("style-gyaru").hidden, false);
-  assert.equal(h.element("translation-style").value, "gyaru");
-  h.state.settings.targetLang = "en";
-  h.api.reflect();
-  assert.equal(h.element("style-gyaru").hidden, true);
-  assert.equal(h.element("style-gyaru").disabled, true);
-  assert.equal(h.element("translation-style").value, "natural");
-  assert.equal(h.state.settings.translationStyle, "gyaru");
 });
 
 test("言い換えモードは翻訳元/翻訳先/翻訳スタイルの欄を変えず、rewriteMode だけを保存する", () => {
@@ -273,6 +264,26 @@ test("クイック翻訳は保存待ちの入力を変更すると旧送信を�
   h.requests[1].callback({ ok: true, translations: ["second translation"] });
   assert.equal(h.element("qt-out").textContent, "second translation");
   assert.equal(h.element("qt").classList.contains("busy"), false);
+});
+
+test("クイック翻訳の失敗は原因を出して再試行でき、長すぎる入力には再試行を出さない", async () => {
+  const h = startupHarness();
+  h.api.setupQuickTranslate();
+  const input = h.element("qt-in"), output = h.element("qt-out"), retry = h.element("qt-retry");
+  input.value = "hello";
+  input.listeners.input();
+  h.runTimers();
+  await Promise.resolve();
+  h.requests[0].callback({ ok: false, error: "http", status: 401 });
+  assert.equal(output.textContent, "error", "ページ翻訳と同じ原因文言 (errorText)");
+  assert.equal(retry.classList.contains("hidden"), false);
+  retry.listeners.click();
+  assert.equal(retry.classList.contains("hidden"), true);
+  await Promise.resolve();
+  assert.equal(h.requests[1].message.texts[0], "hello");
+  h.requests[1].callback({ ok: false, error: "too_long" });
+  assert.equal(output.textContent, "qtLimit");
+  assert.equal(retry.classList.contains("hidden"), true);
 });
 
 test("popup は文言の置換を共通モジュールへ任せ、共有部品が参照する文書言語は変えず、翻訳元の自動判定も UI 言語で出す", () => {
@@ -579,6 +590,112 @@ test("利用者が意図して欄を空にしたときは空文字を送る", as
   assert.deepEqual(JSON.parse(JSON.stringify(h.requests[1].message.patch)), { apiKeys: { openai: "" } });
 });
 
+const settle = () => new Promise(resolve => setImmediate(resolve));
+const patchOf = request => JSON.parse(JSON.stringify(request.message.patch));
+// openai を選択中にする (モデル一覧の取得は選択中サービスのキーだけ)。
+const openaiWith = key => SettingsSchema.normalize({ provider: "openai", apiKeys: key ? { openai: key } : {} });
+const openaiHarness = () => {
+  const h = startupHarness();
+  h.state.settings = openaiWith();
+  h.api.bindKeyAutosave();
+  return h;
+};
+
+test("キーは入力が止まると保存し、モデル一覧は欄を離れたときに一度だけ取得する", async () => {
+  const h = openaiHarness();
+  const input = h.element("key-openai");
+  h.document.activeElement = input;
+  input.value = "sk-par";
+  input.listeners.input();
+  input.value = "sk-partial ";
+  input.listeners.input();
+  assert.equal(h.requests.length, 0, "入力が止まる前は送らない");
+  h.runTimers();
+  assert.deepEqual(patchOf(h.requests[0]), { apiKeys: { openai: "sk-partial" } });
+  h.requests[0].callback({ ok: true, settings: openaiWith("sk-partial") });
+  await settle();
+  assert.equal(input.value, "sk-partial ", "入力中の欄へ保存値を書き戻さない");
+  assert.deepEqual(h.modelLoads, [], "入力中の文字列では取得しない");
+  h.document.activeElement = null;
+  input.listeners.blur();
+  await settle();
+  input.listeners.blur();
+  await settle();
+  assert.equal(h.requests.length, 1);
+  assert.deepEqual(h.modelLoads, [true]);
+});
+
+test("自動保存の応答待ちに欄を離れても、同じ値は二重に送らない", async () => {
+  const h = openaiHarness();
+  const input = h.element("key-openai");
+  input.value = "sk-once";
+  input.listeners.input();
+  h.runTimers();
+  input.listeners.blur();
+  input.listeners.blur();
+  assert.equal(h.requests.length, 1);
+  assert.deepEqual(h.modelLoads, [], "保存の応答前は取得しない");
+  h.requests[0].callback({ ok: true, settings: openaiWith("sk-once") });
+  await settle();
+  assert.deepEqual(h.modelLoads, [true]);
+});
+
+test("自動保存が失敗しても入力は残り、欄を離れたときに再送する", async () => {
+  const h = openaiHarness();
+  const input = h.element("key-openai");
+  input.value = "sk-retry";
+  input.listeners.input();
+  h.runTimers();
+  h.requests[0].callback({ ok: false, settings: openaiWith() });
+  await settle();
+  h.api.reflect();
+  assert.equal(input.value, "sk-retry");
+  assert.deepEqual(h.modelLoads, []);
+  input.listeners.blur();
+  assert.deepEqual(patchOf(h.requests[1]), { apiKeys: { openai: "sk-retry" } });
+  h.requests[1].callback({ ok: true, settings: openaiWith("sk-retry") });
+  await settle();
+  assert.deepEqual(h.modelLoads, [true]);
+});
+
+test("pagehide は未保存の入力だけを送る", async () => {
+  const h = startupHarness();
+  h.api.bind();
+  const input = h.element("custom-prompt");
+  h.windowListeners.pagehide();
+  assert.equal(h.requests.length, 0, "未編集の欄は送らない");
+  input.value = "短く訳して\n";
+  input.listeners.input();
+  h.windowListeners.pagehide();
+  assert.deepEqual(patchOf(h.requests[0]), { customPrompt: "短く訳して\n" });
+  h.runTimers();
+  assert.equal(h.requests.length, 1, "送った後はタイマーで重ねて送らない");
+});
+
+test("追加指示の自動保存は訳し直さず、欄を離れたときに訳し直す", async () => {
+  const h = startupHarness();
+  h.api.bind();
+  h.api.setupQuickTranslate();
+  const source = h.element("qt-in"), input = h.element("custom-prompt");
+  source.value = "hello";
+  const translations = () => h.requests.filter(r => r.message.action === "TRANSLATE_BATCH").length;
+  h.document.activeElement = input;
+  input.value = "短く訳して\n";
+  input.listeners.input();
+  h.runTimers();
+  h.requests[0].callback({ ok: true, settings: SettingsSchema.normalize({ customPrompt: "短く訳して" }) });
+  await settle();
+  assert.equal(input.value, "短く訳して\n", "末尾の改行を消さない");
+  assert.equal(translations(), 0);
+  h.document.activeElement = null;
+  input.listeners.blur();
+  await settle();
+  h.runTimers();
+  await settle();
+  assert.equal(input.value, "短く訳して");
+  assert.equal(translations(), 1);
+});
+
 test("除外リストの保存応答は保存中に追記した入力を上書きしない", async () => {
   const h = startupHarness();
   h.api.bind();
@@ -607,6 +724,64 @@ test("現在のサイト追加はURLのパスを捨ててhostnameだけを保存
   assert.equal(await adding, true);
   assert.equal(h.element("auto-translate-blacklist").value, "chatgpt.com");
   assert.equal(h.element("blacklist-add-current").disabled, false);
+});
+
+test("現在のサイト追加は無効な行と保存されない行を入力欄に残し、保存に失敗しても消さない", async () => {
+  const h = startupHarness();
+  const list = h.element("auto-translate-blacklist");
+  const typed = `foo bar\n${"a".repeat(1001)}`;
+  list.value = typed;
+  const adding = h.api.addCurrentSiteToBlacklist();
+  await settle();
+  assert.equal(h.requests.length, 1);
+  h.requests[0].callback({ ok: false, settings: SettingsSchema.normalize({}) });
+  assert.equal(await adding, false);
+  assert.equal(list.value, `${typed}\nchatgpt.com`);
+
+  // 再実行は同じサイトを重ねて足さない
+  assert.equal(await h.api.addCurrentSiteToBlacklist(), true);
+  assert.equal(list.value, `${typed}\nchatgpt.com`);
+
+  const saving = h.api.saveBlacklist();
+  await settle();
+  h.requests.at(-1).callback({ ok: true, settings: SettingsSchema.normalize({ autoTranslateBlacklist: ["foo bar", "chatgpt.com"] }) });
+  await saving;
+  assert.equal(list.value, `${typed}\nchatgpt.com`, "保存されない行がある間は欄を書き直さない");
+});
+
+test("現在のサイト追加は二重に呼んでも1回だけ追記し、上限では追記せず知らせる", async () => {
+  const h = startupHarness();
+  const list = h.element("auto-translate-blacklist");
+  const calls = [h.api.addCurrentSiteToBlacklist(), h.api.addCurrentSiteToBlacklist()];
+  await settle();
+  h.requests.forEach(request => request.callback({ ok: true, settings: SettingsSchema.normalize({ autoTranslateBlacklist: ["chatgpt.com"] }) }));
+  await Promise.all(calls);
+  assert.equal(list.value, "chatgpt.com");
+
+  const full = Array.from({ length: 500 }, (_, i) => `s${i}.example`).join("\n");
+  list.value = full;
+  const sent = h.requests.length;
+  assert.equal(await h.api.addCurrentSiteToBlacklist(), false);
+  assert.equal(list.value, full);
+  assert.equal(h.requests.length, sent);
+  assert.equal(h.element("blacklist-save-state").textContent, "blacklistFull");
+});
+
+test("自動翻訳の開始が除外・応答なしで終わると「開始中」を残さず、切り替え直した後の古い応答は捨てる", () => {
+  const h = startupHarness();
+  const status = () => h.element("status").textContent;
+  h.api.applyAutoTranslate(true, 1);
+  assert.equal(status(), "statusStarting");
+  h.requests.at(-1).callback({ ok: true, blacklisted: true });
+  assert.equal(status(), "");
+  h.api.applyAutoTranslate(true, 1);
+  h.requests.at(-1).callback(undefined);
+  assert.equal(status(), "error");
+  h.api.applyAutoTranslate(true, 1);
+  const stale = h.requests.at(-1);
+  h.api.applyAutoTranslate(false, 1);
+  stale.callback({ ok: false });
+  assert.equal(status(), "");
 });
 
 test("除外リストの保存失敗を編集中のタブに表示し、再保存で回復する", async () => {

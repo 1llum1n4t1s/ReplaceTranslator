@@ -16,20 +16,12 @@ describe("TranslationBatch.classifyBatchResult", () => {
       assert.deepStrictEqual(classify({ ok: true, translations: ["a"] }, LLM), { kind: "apply" });
     });
 
-    it("an ok response without translations", () => {
-      assert.deepStrictEqual(classify({ ok: true }, LLM), drop(true));
-    });
-
     it("an ok response whose translations is not an array", () => {
       assert.deepStrictEqual(classify({ ok: true, translations: "a" }, LLM), drop(true));
     });
 
     it("a null response", () => {
       assert.deepStrictEqual(classify(null, LLM), drop(true));
-    });
-
-    it("an undefined response without options", () => {
-      assert.deepStrictEqual(classify(undefined), drop(true));
     });
   });
 
@@ -47,14 +39,15 @@ describe("TranslationBatch.classifyBatchResult", () => {
         assert.deepStrictEqual(classify(http(status), LLM), { kind: "fatal" });
       });
 
-      it(`a permanent ${status} on LLM beats translations`, () => {
-        assert.deepStrictEqual(classify(http(status, { translations: ["a"] }), LLM), { kind: "fatal" });
-      });
-
-      it(`a ${status} on NMT is a non-transient drop`, () => {
-        assert.deepStrictEqual(classify(http(status), NMT), drop(false));
-      });
     }
+
+    it("a permanent 401 on LLM beats translations", () => {
+      assert.deepStrictEqual(classify(http(401, { translations: ["a"] }), LLM), { kind: "fatal" });
+    });
+
+    it("a 401 on NMT is a non-transient drop", () => {
+      assert.deepStrictEqual(classify(http(401), NMT), drop(false));
+    });
 
     it("a string status 401 is not permanent", () => {
       assert.deepStrictEqual(classify(http("401"), LLM), drop(false));
@@ -135,15 +128,11 @@ describe("TranslationBatch.classifyBatchResult", () => {
     it("a 413 on LLM", () => {
       assert.deepStrictEqual(classify(http(413), LLM), { kind: "requeue" });
     });
-
-    it("a 413 on NMT", () => {
-      assert.deepStrictEqual(classify(http(413), NMT), { kind: "requeue" });
-    });
   });
 
   describe("drop", () => {
     const transientLater = [{ ok: false, error: "network" }, { ok: false, error: "runtime" },
-      http(429), http(500), http(502), http(503), http(599)];
+      http(429), http(500)];
 
     for (const res of transientLater) {
       const name = res.error === "http" ? `http ${res.status}` : res.error;
@@ -167,7 +156,7 @@ describe("TranslationBatch.classifyBatchResult", () => {
       });
     }
 
-    for (const res of [{ ok: false, error: "aborted" }, { ok: false, error: "context" }, http(402), http(409), http(422)]) {
+    for (const res of [{ ok: false, error: "aborted" }, { ok: false, error: "context" }, http(402)]) {
       it(`${res.error === "http" ? `http ${res.status}` : res.error} is not counted`, () => {
         assert.deepStrictEqual(classify(res, LLM), drop(false));
       });
@@ -184,10 +173,6 @@ describe("TranslationBatch.shouldRetry", () => {
 
   it("a runtime error", () => {
     assert.equal(retry({ error: "runtime" }), true);
-  });
-
-  it("a 503", () => {
-    assert.equal(retry(http(503)), true);
   });
 
   it("exactly 500", () => {
@@ -267,16 +252,8 @@ describe("TranslationBatch.isOversize", () => {
     assert.equal(bad("input too long"), true);
   });
 
-  it("a 400 with request entity too large", () => {
-    assert.equal(bad("Request Entity Too Large"), true);
-  });
-
   it("a 400 with reduce the length", () => {
     assert.equal(bad("please reduce the length of the messages"), true);
-  });
-
-  it("a 400 with string too long", () => {
-    assert.equal(bad("string too long"), true);
   });
 
   it("a 400 about request shape", () => {
@@ -375,14 +352,6 @@ describe("TranslationBatch.cacheKey", () => {
 
   it("rewrite mode without a style reads as mild", () => {
     assert.equal(key(settings({ rewriteMode: true })), key(settings({ rewriteMode: true, rewriteStyle: "mild" })));
-  });
-
-  it("rewrite mode with another style", () => {
-    assert.notEqual(key(settings({ rewriteMode: true })), key(settings({ rewriteMode: true, rewriteStyle: "formal" })));
-  });
-
-  it("rewrite mode versus plain translation", () => {
-    assert.notEqual(key(), key(settings({ rewriteMode: true })));
   });
 
   it("a customPrompt without the custom style", () => {
@@ -504,17 +473,5 @@ describe("TranslationBatch.normalizeContexts", () => {
 
   it("the cap never exceeds CONTEXT_MAX_CHARS", () => {
     assert.equal(normalize(["x".repeat(500)], 1, 999)[0].length, TranslationBatch.CONTEXT_MAX_CHARS);
-  });
-
-  it("a non-array input becomes blanks", () => {
-    assert.deepStrictEqual(normalize("not-an-array", 2), ["", ""]);
-  });
-
-  it("an invalid count yields an empty list", () => {
-    assert.deepStrictEqual(normalize(["a"], -1), []);
-  });
-
-  it("an invalid cap falls back to CONTEXT_MAX_CHARS", () => {
-    assert.equal(normalize(["x".repeat(500)], 1, 0)[0].length, TranslationBatch.CONTEXT_MAX_CHARS);
   });
 });

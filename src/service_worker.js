@@ -290,7 +290,7 @@ if (typeof importScripts === "function") {
     persistTimer = setTimeout(flushPersist, 2000);
   }
   // MV3 SW は無活動で suspend される。デバウンス保留中の最新増分 (直近 1 ページ分の usage 集計/バッチ学習) が
-  // 取りこぼされないよう、suspend 直前に flush する。onSuspend 非対応環境 (Firefox 等) は無視。
+  // 取りこぼされないよう、suspend 直前に flush する。onSuspend は Firefox の event page 向け (Chrome の SW では発火しない)。
   try {
     if (chrome.runtime && chrome.runtime.onSuspend) {
       chrome.runtime.onSuspend.addListener(() => { if (persistTimer) flushPersist(); });
@@ -410,6 +410,9 @@ if (typeof importScripts === "function") {
   let translationCacheReady = false;
   let translationCachePersistTimer = null;
   let translationCacheWriteChain = Promise.resolve();
+  // onSuspend で全件を書き戻す必要があるかの判定。未保存の変更 (書込み失敗分を含む) と、完了前の書込み/削除。
+  let translationCacheDirty = false;
+  let translationCacheWritesPending = 0;
 
   function trimTranslationCache() {
     let trimmed = false;
@@ -444,7 +447,7 @@ if (typeof importScripts === "function") {
       changedMap = true;
     }
     const trimmed = trimTranslationCache();
-    return { needsRewrite: normalized.needsRewrite || trimmed, changedMap };
+    return { needsRewrite: normalized.needsRewrite || trimmed, changedMap, count: normalized.records.length };
   }
 
   async function ensureTranslationCache(includePersistent = false) {
@@ -467,6 +470,8 @@ if (typeof importScripts === "function") {
           const imported = importTranslationCacheRecords(stored);
           // browser 再起動直後は永続層だけにあるため session へも反映する。両層の差異/期限切れも同時清掃。
           if (imported.needsRewrite || imported.changedMap) scheduleTranslationCachePersist();
+          // session にだけある項目は過去の local 書込み失敗分。予約はせず、次の suspend で書き直す。
+          else if (translationCache.size > imported.count) translationCacheDirty = true;
         } catch (_e) { /* storage.local 読み込み失敗時も session/Map cache は継続 */ }
       })();
     }
@@ -475,13 +480,17 @@ if (typeof importScripts === "function") {
 
   function persistTranslationCache() {
     if (!translationCacheReady) return Promise.resolve();
+    translationCacheDirty = false;
     const records = Array.from(translationCache, ([key, entry]) => [key, entry.translation, entry.expiresAt]);
+    translationCacheWritesPending++;
     const write = async () => {
-      try { await chrome.storage.session.set({ [StorageKeys.TRANSLATION_CACHE]: records }); } catch (_e) { /* noop */ }
+      try { await chrome.storage.session.set({ [StorageKeys.TRANSLATION_CACHE]: records }); } catch (_e) { translationCacheDirty = true; }
       // 実行時点の preference を見る。OFF と競合した古い予約書き込みが local を復活させないため。
       if (persistentTranslationCacheEnabled) {
-        try { await chrome.storage.local.set({ [StorageKeys.PERSISTENT_TRANSLATION_CACHE]: records }); } catch (_e) { /* quota 等でも翻訳自体は継続 */ }
+        // quota 等で失敗しても翻訳自体は継続する。
+        try { await chrome.storage.local.set({ [StorageKeys.PERSISTENT_TRANSLATION_CACHE]: records }); } catch (_e) { translationCacheDirty = true; }
       }
+      translationCacheWritesPending--;
     };
     const next = translationCacheWriteChain.then(write, write);
     translationCacheWriteChain = next.catch(() => {});
@@ -489,6 +498,7 @@ if (typeof importScripts === "function") {
   }
 
   function scheduleTranslationCachePersist() {
+    translationCacheDirty = true;
     if (translationCachePersistTimer) return;
     translationCachePersistTimer = setTimeout(() => {
       translationCachePersistTimer = null;
@@ -513,11 +523,16 @@ if (typeof importScripts === "function") {
     translationCache.clear();
     translationCacheChars = 0;
     translationCacheReady = true;
+    translationCacheDirty = false;
+    translationCacheWritesPending++;
     const remove = async () => {
-      await Promise.allSettled([
+      const [session] = await Promise.allSettled([
         chrome.storage.session.remove(StorageKeys.TRANSLATION_CACHE),
         chrome.storage.local.remove(StorageKeys.PERSISTENT_TRANSLATION_CACHE),
       ]);
+      // session の削除に失敗したら、suspend 時に現在の Map で上書きして古い内容を残さない。
+      if (session.status === "rejected") translationCacheDirty = true;
+      translationCacheWritesPending--;
     };
     const next = translationCacheWriteChain.then(remove, remove);
     translationCacheWriteChain = next.catch(() => {});
@@ -537,6 +552,7 @@ if (typeof importScripts === "function") {
     // Map の insertion order を LRU として使う。hit のたびの storage 書き込みは不要。
     translationCache.delete(key);
     translationCache.set(key, entry);
+    translationCacheDirty = true;
     return entry.translation;
   }
 
@@ -682,6 +698,25 @@ if (typeof importScripts === "function") {
     };
   }
 
+  // HTTP 失敗の戻り値。429 とサイズ超過は学習サイズを縮める (通常経路と SSE 経路で共通)。
+  function httpFailure(providerId, status, detail, textCount, durationMs, tune) {
+    const failure = { ok: false, error: "http", status, message: detail, provider: providerId };
+    if (tune && (status === 429 || TranslationBatch.isOversize(failure))) {
+      updateBatchTuning(providerId, textCount, durationMs, true);
+    }
+    return Object.assign(failure, { nextBatchSize: currentBatchSizeFor(providerId) });
+  }
+
+  // 訳文数の不一致。出力切れ/フォーマット崩れ = バッチが大きすぎる兆候なので、サイズ失敗として次サイズを縮小して返し、
+  // 同じ大きさで再試行/再キューを繰り返して未翻訳のまま諦めるのを防ぐ (quick は学習を汚さない)。
+  function incompleteFailure(providerId, translations, textCount, durationMs, tune) {
+    return {
+      ok: false, error: "incomplete",
+      got: Array.isArray(translations) ? translations.length : 0, want: textCount,
+      nextBatchSize: tune ? updateBatchTuning(providerId, textCount, durationMs, true) : currentBatchSizeFor(providerId),
+    };
+  }
+
   async function translateBatch(settings, texts, contexts, signal, opts) {
     const providerId = settings.provider;
     const tune = !(opts && opts.tune === false); // quick translate (単発) は学習(BatchTuner)を汚さない
@@ -724,13 +759,7 @@ if (typeof importScripts === "function") {
 
     if (!res.ok) {
       const detail = await readDetail(res);
-      const failure = {
-        ok: false, error: "http", status: res.status, message: detail, provider: providerId,
-      };
-      if (tune && (res.status === 429 || TranslationBatch.isOversize(failure))) {
-        updateBatchTuning(providerId, texts.length, durationMs, true);
-      }
-      return Object.assign(failure, { nextBatchSize: currentBatchSizeFor(providerId) });
+      return httpFailure(providerId, res.status, detail, texts.length, durationMs, tune);
     }
 
     let json;
@@ -746,13 +775,7 @@ if (typeof importScripts === "function") {
     // 訳文数が要求数と不一致 (出力切れ / フォーマット崩れ) のときはバッチ全体を不完全とみなし、
     // ok:true で確定させない。取りこぼしたノードが未翻訳のまま「処理済み」にされるのを防ぎ、リトライ可能にする。
     if (!Array.isArray(translations) || translations.length !== texts.length) {
-      // 出力切れ/フォーマット崩れ = バッチが大きすぎる兆候。サイズ失敗として次サイズを縮小して返し、
-      // 同じ大きさで再試行/再キューを繰り返して未翻訳のまま諦めるのを防ぐ (quick は学習を汚さない)。
-      return {
-        ok: false, error: "incomplete",
-        got: Array.isArray(translations) ? translations.length : 0, want: texts.length,
-        nextBatchSize: tune ? updateBatchTuning(providerId, texts.length, durationMs, true) : currentBatchSizeFor(providerId),
-      };
+      return incompleteFailure(providerId, translations, texts.length, durationMs, tune);
     }
     const usage = ProviderApi.parseUsage(providerId, json);
     recordUsage(providerId, usage); // 同期メモリ更新 (storage await を critical path から除去)
@@ -797,11 +820,7 @@ if (typeof importScripts === "function") {
         streamUnsupported.add(streamKey);
         return null;
       }
-      const failure = { ok: false, error: "http", status: res.status, message: detail, provider: providerId };
-      if (res.status === 429 || TranslationBatch.isOversize(failure)) {
-        updateBatchTuning(providerId, texts.length, Date.now() - t0, true);
-      }
-      return Object.assign(failure, { nextBatchSize: currentBatchSizeFor(providerId) });
+      return httpFailure(providerId, res.status, detail, texts.length, Date.now() - t0, true);
     }
     if (!res.body || typeof res.body.getReader !== "function") return null; // stream 非対応レスポンス → 非stream フォールバック
 
@@ -836,8 +855,7 @@ if (typeof importScripts === "function") {
     const translations = ProviderApi.extractTranslations(content);
     if (!Array.isArray(translations) || translations.length !== texts.length) {
       // stream は通ったが出力が不完全。非stream にフォールバックすると二重課金なので incomplete を返し translator にリトライさせる。
-      // 出力切れはバッチが大きすぎる兆候なので、サイズ失敗として次サイズを縮小して返す (同サイズでの再試行ループを防ぐ)。
-      return { ok: false, error: "incomplete", got: Array.isArray(translations) ? translations.length : 0, want: texts.length, nextBatchSize: updateBatchTuning(providerId, texts.length, Date.now() - t0, true) };
+      return incompleteFailure(providerId, translations, texts.length, Date.now() - t0, true);
     }
     const usage = usageObj ? ProviderApi.parseUsage(providerId, usageObj) : null;
     if (usage) recordUsage(providerId, usage);
@@ -859,6 +877,14 @@ if (typeof importScripts === "function") {
     let okCount = 0;           // API が応答した件数。訳文==原文(固有名詞/既に target 言語)でも成功なので translation!==input では数えない
     let giveUp = false;        // provider 全体のレート制限/拒否(429/403)を検知したら残りの無駄 GET を止める(quota 枯渇後の大量 GET 回避)
 
+    // 失敗した 1 件を記録して原文で埋める。
+    function fail(i, err, providerWide) {
+      if (providerWide) providerError = providerError || err;
+      firstError = firstError || err;
+      failedIndices.push(i);
+      translations[i] = texts[i];
+    }
+
     async function worker() {
       while (cursor < texts.length) {
         const i = cursor++;
@@ -869,9 +895,7 @@ if (typeof importScripts === "function") {
         // 長すぎるテキストは送れない。原文を返すと「翻訳成功」に見えてしまうため too_long エラーを立てる
         // (Quick Translate は原文を成功表示せずエラー文言を出す。ページ翻訳は部分適用で原文のまま残る)。
         if (encoder.encode(text).length > maxBytes) {
-          firstError = firstError || { error: "too_long", maxBytes };
-          failedIndices.push(i);
-          translations[i] = text;
+          fail(i, { error: "too_long", maxBytes }, false);
           continue;
         }
         let req;
@@ -880,23 +904,17 @@ if (typeof importScripts === "function") {
             texts: [text], sourceLang: settings.sourceLang, targetLang: settings.targetLang, apiKey,
           });
         } catch (e) {
-          const err = { error: "build", message: String((e && e.message) || e) };
-          providerError = providerError || err; firstError = firstError || err;
-          failedIndices.push(i);
-          translations[i] = text;
+          fail(i, { error: "build", message: String((e && e.message) || e) }, true);
           continue;
         }
         try {
           const res = await fetch(req.url, { method: req.method, headers: req.headers, signal: withTimeout(signal) });
-          if (!res.ok) { const err = { error: "http", status: res.status }; providerError = providerError || err; firstError = firstError || err; failedIndices.push(i); translations[i] = text; if (res.status === 429 || res.status === 403) giveUp = true; continue; }
+          if (!res.ok) { fail(i, { error: "http", status: res.status }, true); if (res.status === 429 || res.status === 403) giveUp = true; continue; }
           const json = await res.json();
           // MyMemory は本文 200 でも responseStatus に実ステータス (403/429 等) を入れる
           const rs = Number(json && json.responseStatus);
           if (rs && rs !== 200) {
-            const err = { error: "quota", status: rs, message: String((json && json.responseDetails) || "") };
-            providerError = providerError || err; firstError = firstError || err;
-            failedIndices.push(i);
-            translations[i] = text;
+            fail(i, { error: "quota", status: rs, message: String((json && json.responseDetails) || "") }, true);
             if (rs === 429 || rs === 403 || rs >= 500) giveUp = true; // 共有キー/IP の rate-limit/拒否は残り全件で再発 → 打ち切り
             continue;
           }
@@ -904,10 +922,7 @@ if (typeof importScripts === "function") {
           translations[i] = (parsed && parsed[0]) || text;
           okCount++; // responseStatus 200 で応答が返った = 成功 (訳文が原文と同一でも成功扱い)
         } catch (e) {
-          const err = { error: "network", message: String((e && e.message) || e) };
-          providerError = providerError || err; firstError = firstError || err;
-          failedIndices.push(i);
-          translations[i] = text;
+          fail(i, { error: "network", message: String((e && e.message) || e) }, true);
         }
       }
     }
@@ -952,7 +967,7 @@ if (typeof importScripts === "function") {
   // 通信はモデル一覧の force 取得時のみ + PRICING_TTL_MS で抑制 (数MB 級 JSON を毎回引かない)。
   const PRICING_URL = "https://models.dev/api.json";
   const PRICING_TTL_MS = 60 * 60 * 1000; // 1h: force 連打 (キー blur 保存の連続等) での再取得を抑える
-  const PRICING_VERSION = 5; // 5 = 各社API別の推論能力も保存。旧世代はTTL内でも再取得する
+  const PRICING_VERSION = 6; // 6 = 推論OFFを含む能力表。旧世代はTTL内でも再取得し、旧能力は使わない
   // 拡張の providerId → models.dev のプロバイダキー (fugu は変動価格で意図的に未収録・mymemory は無料)
   const PRICING_PROVIDERS = { openai: "openai", anthropic: "anthropic", gemini: "google", xai: "xai", deepseek: "deepseek", groq: "groq", openrouter: "openrouter" };
   const REASONING_PROVIDERS = { ...PRICING_PROVIDERS, fugu: "sakana" };
@@ -993,7 +1008,7 @@ if (typeof importScripts === "function") {
       pricingLoaded = true;
       if (cached && cached.map) ModelPricing.setDynamic(cached.map); // SW 再起動でもキャッシュ価格で即動く
       for (const providerId of Object.keys(REASONING_PROVIDERS)) {
-        ProviderApi.setReasoningModels(providerId, cached?.reasoning?.[providerId], true);
+        ProviderApi.setReasoningModels(providerId, cached?.v === PRICING_VERSION ? cached.reasoning?.[providerId] : [], true);
       }
     }
     if (!force) return;
@@ -1010,7 +1025,8 @@ if (typeof importScripts === "function") {
         const reasoning = {};
         for (const [providerId, key] of Object.entries(REASONING_PROVIDERS)) {
           reasoning[providerId] = json[key]?.models
-            ? ProviderApi.parseCatalogModels(providerId, json[key].models) : (cached?.reasoning?.[providerId] || []);
+            ? ProviderApi.parseCatalogModels(providerId, json[key].models)
+            : ((cached?.v === PRICING_VERSION ? cached.reasoning?.[providerId] : null) || []);
           ProviderApi.setReasoningModels(providerId, reasoning[providerId], true);
         }
         await chrome.storage.local.set({ [StorageKeys.PRICING_CACHE]: { map, reasoning, fetchedAt: Date.now(), v: PRICING_VERSION } });
@@ -1020,7 +1036,8 @@ if (typeof importScripts === "function") {
     await pricingRefreshing;
   }
 
-  const MODEL_LIST_CACHE_VERSION = 4; // Live API専用モデルを含み得る旧一覧を破棄
+  const MODEL_LIST_CACHE_VERSION = 5; // 推論OFFを含まない旧能力情報の一覧を破棄
+  let modelsCacheWriteChain = Promise.resolve(); // 並行取得で他 provider の更新を失わないよう読み書きを直列化
   let reasoningModelsLoading = null;
   function ensureReasoningModels() {
     if (!reasoningModelsLoading) reasoningModelsLoading = (async () => {
@@ -1088,9 +1105,14 @@ if (typeof importScripts === "function") {
       .map(({ id, reasoning }) => ({ id, reasoning }));
     ProviderApi.setReasoningModels(providerId, reasoningModels);
     const top = modelEntries(normalized.slice(0, 10), providerId);
-    const cacheAll = (await chrome.storage.local.get(StorageKeys.MODELS_CACHE))[StorageKeys.MODELS_CACHE] || {};
-    cacheAll[providerId] = { models: top, reasoningModels, fetchedAt: Date.now(), version: MODEL_LIST_CACHE_VERSION };
-    await chrome.storage.local.set({ [StorageKeys.MODELS_CACHE]: cacheAll });
+    const write = async () => {
+      const cacheAll = (await chrome.storage.local.get(StorageKeys.MODELS_CACHE))[StorageKeys.MODELS_CACHE] || {};
+      cacheAll[providerId] = { models: top, reasoningModels, fetchedAt: Date.now(), version: MODEL_LIST_CACHE_VERSION };
+      await chrome.storage.local.set({ [StorageKeys.MODELS_CACHE]: cacheAll });
+    };
+    const next = modelsCacheWriteChain.then(write, write);
+    modelsCacheWriteChain = next.catch(() => {});
+    await next;
     if (migrate) await migrateModel(providerId, top, normalized.map((m) => m.id));
     return { ok: true, models: top };
   }
@@ -1134,8 +1156,9 @@ if (typeof importScripts === "function") {
     if (!apiKey) return fallback();
     const result = await fetchModels(providerId, apiKey);
     if (!result.ok) {
-      if (cached) return { ok: true, models: cached.models, cached: true, stale: true };
-      return Object.assign(fallback(), { error: result.error });
+      const failure = { error: result.error, status: result.status }; // popup がキーの拒否 (401/403) と通信失敗を分ける
+      if (cached) return { ok: true, models: modelEntries(cached.models, providerId), cached: true, stale: true, ...failure };
+      return Object.assign(fallback(), failure);
     }
     return result;
   }
@@ -1307,42 +1330,37 @@ if (typeof importScripts === "function") {
     // visionModel の更新は provider 定義を正本とし、404 はそのまま返して安全側に倒す。
     const model = provider.visionModel;
 
-    // 1 回ぶんの vision リクエスト。404 自己修復で 2 回呼べるよう関数化する。
-    async function runVision(useModel) {
-      let req;
-      try {
-        req = ProviderApi.buildImageRequest(providerId, {
-          imageBase64: b64, mimeType: mime,
-          sourceLang: settings.sourceLang, targetLang: settings.targetLang,
-          model: useModel, apiKey,
-          reasoningEffort: reasoningEffortFor(settings, providerId, useModel),
-          translationStyle: settings.translationStyle, customPrompt: settings.customPrompt,
-        });
-      } catch (e) {
-        return { ok: false, error: "build", message: String((e && e.message) || e) };
-      }
-      if (!req) return { ok: false, error: "unsupported" };
-      let res;
-      try {
-        res = await fetch(req.url, { method: req.method, headers: req.headers, body: JSON.stringify(req.body), signal: withTimeout(signal) });
-      } catch (e) {
-        if (e && e.name === "AbortError") return { ok: false, error: "aborted" };
-        return { ok: false, error: "network", message: String((e && e.message) || e) };
-      }
-      if (!res.ok) {
-        const detail = await readDetail(res);
-        return { ok: false, error: "http", status: res.status, message: detail };
-      }
-      try { return { ok: true, json: await res.json() }; } catch (_e) { return { ok: false, error: "parse" }; }
+    let req;
+    try {
+      req = ProviderApi.buildImageRequest(providerId, {
+        imageBase64: b64, mimeType: mime,
+        sourceLang: settings.sourceLang, targetLang: settings.targetLang,
+        model, apiKey,
+        reasoningEffort: reasoningEffortFor(settings, providerId, model),
+        translationStyle: settings.translationStyle, customPrompt: settings.customPrompt,
+      });
+    } catch (e) {
+      return { ok: false, error: "build", message: String((e && e.message) || e) };
     }
+    if (!req) return { ok: false, error: "unsupported" };
+    let res;
+    try {
+      res = await fetch(req.url, { method: req.method, headers: req.headers, body: JSON.stringify(req.body), signal: withTimeout(signal) });
+    } catch (e) {
+      if (e && e.name === "AbortError") return { ok: false, error: "aborted" };
+      return { ok: false, error: "network", message: String((e && e.message) || e) };
+    }
+    if (!res.ok) {
+      const detail = await readDetail(res);
+      return { ok: false, error: "http", status: res.status, message: detail };
+    }
+    let json;
+    try { json = await res.json(); } catch (_e) { return { ok: false, error: "parse" }; }
 
-    const r = await runVision(model);
-    if (!r.ok) return r;
-
-    const usage = ProviderApi.parseUsage(providerId, r.json);
+    const usage = ProviderApi.parseUsage(providerId, json);
     await ensureMem(); // 既存の月次 usage を読み込んでから加算 (cold start の初回が画像翻訳でも上書きしない)
     recordUsage(providerId, usage);
-    const result = ProviderApi.parseImageResult(providerId, r.json);
+    const result = ProviderApi.parseImageResult(providerId, json);
     if (!result.ok) return result;
     // image: content 側の canvas inpaint 用に取得済みバイトを返す。ページ側で cross-origin <img> を
     // 直接 draw すると canvas が taint され getImageData/toDataURL が封じられるため、SW が host_permissions で
@@ -1498,7 +1516,7 @@ if (typeof importScripts === "function") {
     // relayProgress は fire-and-forget で呼ばれ、同期 try/catch では捕まらないので Promise.catch で握りつぶす
     // (content の send() ラッパと同パターン。popup/options 不在でも無害)。
     try {
-      const p = chrome.runtime.sendMessage(msg); // popup (集約済みのみ受理)
+      const p = chrome.runtime.sendMessage({ ...msg, tabId }); // popup (集約済みのみ受理。tabId で表示対象を絞る)
       if (p && typeof p.catch === "function") p.catch(() => { /* 受信端が無ければ無視 */ });
     } catch (_e) { /* context 失効など同期例外も無視 */ }
   }
@@ -1517,7 +1535,27 @@ if (typeof importScripts === "function") {
   //   erroredFrames: error を送ったフレーム (1 つでも残る間は error を終端として restore 以外を中継しない)
   //   renewedFrames: 新 run に入ってまだ done / error を出していないサブフレーム (無言終了に備えて watchdog を張り直す対象)
   function newFrameProgressState() {
-    return { active: new Set(), done: new Set(), partialFrames: new Set(), watchdogPartialFrames: new Set(), erroredFrames: new Set(), renewedFrames: new Set(), timer: null };
+    return { active: new Set(), done: new Set(), partialFrames: new Set(), watchdogPartialFrames: new Set(), erroredFrames: new Set(), renewedFrames: new Set(), counts: new Map(), timer: null };
+  }
+  const replacedTotal = st => [...st.counts.values()].reduce((sum, n) => sum + n, 0);
+  // 置換件数 (translator の "count") はフレームごとの累積値を合算し、popup だけへ送る。
+  // active / done の集約と watchdog には触れない。done 済み・猶予切れのフレームと error 中は捨て、完了表示を戻さない。
+  function relayFrameCount(tabId, frameId, count) {
+    const st = frameProgress.get(tabId);
+    if (!st || st.erroredFrames.size > 0 || !st.active.has(frameId) || st.done.has(frameId) ||
+      st.watchdogPartialFrames.has(frameId) || !Number.isInteger(count)) return;
+    st.counts.set(frameId, count);
+    try {
+      const p = chrome.runtime.sendMessage({ action: Actions.TRANSLATION_PROGRESS, state: "count", tabId, count: replacedTotal(st) });
+      if (p && typeof p.catch === "function") p.catch(() => { /* popup が閉じている */ });
+    } catch (_e) { /* context 失効 */ }
+  }
+  // 翻訳の途中で popup を開き直したときに返す現在値。翻訳中でなければ null。
+  function runningProgress(tabId) {
+    const st = frameProgress.get(tabId);
+    if (!st || st.erroredFrames.size > 0) return null;
+    const running = [...st.active].some(f => !st.done.has(f) && !st.watchdogPartialFrames.has(f));
+    return running ? { count: replacedTotal(st) } : null;
   }
   // 未完フレームが残る間の done watchdog。iframe の離脱/ナビゲーション/無言終了で永久に loading へ張り付くのを
   // 防ぐが、生存中の遅い frame を「完全 done」と偽装しない。猶予後は pendingFrames 付き partial として通知する。
@@ -1538,6 +1576,7 @@ if (typeof importScripts === "function") {
     }, FRAME_DONE_GRACE_MS);
   }
   function handleFrameProgress(tabId, frameId, msg) {
+    if (msg.state === "count") { relayFrameCount(tabId, frameId, msg.count); return; }
     let st = frameProgress.get(tabId);
     if (!st) { st = newFrameProgressState(); frameProgress.set(tabId, st); }
     // error は終端。どれかのフレームが error を出したら、その後の done/progress で上書きしない
@@ -1561,6 +1600,7 @@ if (typeof importScripts === "function") {
     if (newRun) {
       st.partialFrames.delete(frameId);
       st.watchdogPartialFrames.delete(frameId);
+      st.counts.delete(frameId);
       if (frameId !== 0) st.renewedFrames.add(frameId); // done / error まで、同じ run の後続 progress でも watchdog を張り直す
       if (st.erroredFrames.delete(frameId) && st.erroredFrames.size === 0) {
         // 最後の error 元が新 run に入った = タブはもう error 状態ではない。popup が前ルートの理由を
@@ -1625,7 +1665,6 @@ if (typeof importScripts === "function") {
     });
   } catch (_e) { /* noop */ }
 
-  // ---- メッセージディスパッチ ----
   // ---- 廃止モデルの動的フォールバック (404 → 同プロバイダの現行モデルへ自動切替 + 1 回再試行) ----
   // 静的 RETIRED_MODELS(translation-core.js) は通信ゼロの保険。実行時に実際に 404 を食らったらこちらが自己修復するので、
   // 未知の廃止 (今後どのモデルがいつ死んでも) を手動メンテ無しで吸収できる。
@@ -1703,7 +1742,6 @@ if (typeof importScripts === "function") {
     return res;
   }
 
-  // stream(OpenAI 互換のみ) → 非stream の順で 1 バッチ翻訳する (404 フォールバックで 2 回呼べるよう関数化)。
   function sendTranslationPartial(tabId, frameId, batchId, index, text) {
     if (tabId == null || batchId == null) return Promise.resolve();
     try {
@@ -1714,6 +1752,7 @@ if (typeof importScripts === "function") {
     } catch (_e) { return Promise.resolve(); }
   }
 
+  // stream(OpenAI 互換のみ) → 非stream の順で 1 バッチ翻訳する (404 フォールバックで 2 回呼べるよう関数化)。
   async function translateWith(settings, texts, contexts, signal, batchId, tabId, frameId, quick, indexMap) {
     let res = null;
     if (batchId != null && ProviderApi.supportsStream(settings.provider)) {
@@ -1942,7 +1981,7 @@ if (typeof importScripts === "function") {
             await settingsWriteChain; // 起動時の同期取り込み・進行中の保存も表示へ反映する
             const stateSettings = await getSettings();
             // MessagePolicy が拡張ページだけをこの case へ通す。content へは API キーを含む state を返さない。
-            sendResponse({ ok: true, settings: stateSettings, lastError });
+            sendResponse({ ok: true, settings: stateSettings, lastError, progress: runningProgress(errTab) });
             break;
           }
           case Actions.GET_MODELS: {
@@ -2153,7 +2192,8 @@ if (typeof importScripts === "function") {
       }
     }),
   ]).catch(() => { /* noop */ });
-  if (chrome.runtime.onSuspend) chrome.runtime.onSuspend.addListener(() => persistTranslationCache());
+  if (chrome.runtime.onSuspend) chrome.runtime.onSuspend.addListener(() =>
+    (translationCacheDirty || translationCacheWritesPending > 0 ? persistTranslationCache() : Promise.resolve()));
 
   if (chrome.contextMenus) {
     if (chrome.contextMenus.onShown) {

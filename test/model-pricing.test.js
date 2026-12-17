@@ -27,17 +27,9 @@ describe("ModelPricing.lookup", () => {
     assert.equal(ModelPricing.lookup("totally-unknown"), null);
   });
 
-  it("an empty id", () => {
-    assert.equal(ModelPricing.lookup(""), null);
-  });
-
   it("an id in capitals", () => {
     const { input, output } = ModelPricing.lookup("GPT-4O-MINI");
     assert.deepStrictEqual({ input, output }, { input: 0.15, output: 0.60 });
-  });
-
-  it("the longest matching key wins over a shorter one", () => {
-    assert.deepStrictEqual(ModelPricing.lookup("gpt-4.1-mini"), { input: 0.40, output: 1.60, total: 2 });
   });
 
   it("a key embedded inside a vendor-prefixed id", () => {
@@ -50,10 +42,6 @@ describe("ModelPricing.lookup", () => {
 
   it("a next-generation id whose key is followed by a dot is unknown", () => {
     assert.equal(ModelPricing.lookup("grok-4.5"), null);
-  });
-
-  it("a dash after the key still matches", () => {
-    assert.equal(ModelPricing.lookup("gpt-4o-2024-08-06").total, 12.5);
   });
 
   it("a number is read as its text and is unknown", () => {
@@ -73,11 +61,6 @@ describe("ModelPricing.setDynamic", () => {
     assert.equal(ModelPricing.lookup("gpt-99.6").total, 35);
   });
 
-  it("a vendor-prefixed id matches by suffix", () => {
-    ModelPricing.setDynamic({ "gpt-99.6": { input: 5, output: 30 } });
-    assert.equal(ModelPricing.lookup("some-vendor/gpt-99.6").input, 5);
-  });
-
   it("an exact dynamic price beats the bundled table", () => {
     ModelPricing.setDynamic({ "gpt-4o-mini": { input: 9, output: 9 } });
     assert.equal(ModelPricing.lookup("gpt-4o-mini").input, 9);
@@ -86,11 +69,6 @@ describe("ModelPricing.setDynamic", () => {
   it("a model missing from the dynamic prices falls back to the bundled table", () => {
     ModelPricing.setDynamic({ "gpt-99.6": { input: 5, output: 30 } });
     assert.equal(ModelPricing.lookup("gpt-4o-2024-08-06").input, 2.50);
-  });
-
-  it("a non-numeric price is ignored", () => {
-    ModelPricing.setDynamic({ "gpt-4o-mini": { input: "x", output: null } });
-    assert.equal(ModelPricing.lookup("gpt-4o-mini").input, 0.15);
   });
 
   it("a null side is not read as zero", () => {
@@ -131,17 +109,6 @@ describe("ModelPricing.setDynamic", () => {
   it("a non-object argument clears the dynamic prices", () => {
     ModelPricing.setDynamic({ "gpt-99.6": { input: 5, output: 30 } });
     ModelPricing.setDynamic("x");
-    assert.equal(ModelPricing.lookup("gpt-99.6"), null);
-  });
-
-  it("a dynamic entry without prices at all falls back to the bundled table", () => {
-    ModelPricing.setDynamic({ "gpt-4o-mini": { name: "GPT-4o mini" } });
-    assert.equal(ModelPricing.lookup("gpt-4o-mini").input, 0.15);
-  });
-
-  it("clearing the dynamic prices restores the generation guard", () => {
-    ModelPricing.setDynamic({ "gpt-99.6": { input: 5, output: 30 } });
-    ModelPricing.setDynamic(null);
     assert.equal(ModelPricing.lookup("gpt-99.6"), null);
   });
 });

@@ -145,7 +145,6 @@
     const label = isErr ? errText : (partialText ? `${base} (${partialText})` : base);
     fab.title = (isErr || isLoading) ? label : `${label}${tr("fabDragHint", " (drag to move)")}`;
     fab.setAttribute("aria-label", label);
-    fab.setAttribute("aria-pressed", isOn ? "true" : "false");
   }
 
   // ---- 位置 (右端固定・縦ドラッグ。比率で保存しリサイズに追従) ----
@@ -255,8 +254,10 @@
   });
 
   // translator の進捗で状態同期
-  chrome.runtime.onMessage.addListener((m) => {
+  chrome.runtime.onMessage.addListener((m, _sender, sendResponse) => {
     if (!contextAlive()) return;
+    // popup の開き直し用。このページと寿命が同じ fab の状態を返す (失敗後は一部だけ訳文のことがあるので不明)。
+    if (m && m.action === A.GET_PAGE_STATE) { sendResponse({ state: errText ? "unknown" : state }); return; }
     if (!m || m.action !== A.TRANSLATION_PROGRESS) return;
     sendSeq += 1; // progress は send() の応答より強い最新状態。遅着した抑止/失敗応答を無効化する
     if (m.state === "progress") { errText = ""; partialText = ""; state = "loading"; render(); }

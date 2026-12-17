@@ -21,11 +21,12 @@
 }
 
 :root {
+  color-scheme: light dark;    /* ネイティブのチェックボックス・select もテーマに合わせる */
   --paper: #f7f4ed;
   --paper-2: #fffefb;          /* カード面 (ほぼ白の生成り) */
   --paper-3: #efe9dd;          /* 凹み・トラック */
   --ink: #232935;              /* 墨 */
-  --ink-soft: #7b7266;
+  --ink-soft: #6b6357;          /* 凹み (--paper-3) の上でも 4.5:1 以上 */
   --rule: #e8e1d2;             /* 面の区切り (実線を引くとき) */
   --hair: rgba(35, 41, 53, .10);   /* 輪郭のヘアライン */
   --hair-strong: rgba(35, 41, 53, .28); /* ホバー時の輪郭 (中立) */
@@ -34,16 +35,21 @@
   --vermilion: #d8462b;        /* テーマの朱 (主ボタン・選択中・フォーカスだけ) */
   --vermilion-lift: #e35a3f;
   --vermilion-deep: #b3341d;   /* 押下・ホバー */
+  --vermilion-btn: #c23c22;    /* 白文字を載せる主ボタンの面 (4.5:1 以上) */
   --coral: #f5876c;
   --coral-soft: #f7ddd4;       /* フォーカスリングの外側 */
-  --ok: #4a9c66;
+  --ok: #2c6b42;
   --ok-bg: rgba(74, 156, 102, .13);
-  --warn: #bd8733;
+  --warn: #7d5410;
   --warn-bg: rgba(189, 135, 51, .14);
   --free: #497f9e;
   --free-bg: rgba(73, 127, 158, .13);
   --warn-banner-bg: #f8eeda;
   --warn-banner-fg: #8d6120;
+  /* 失敗の表示: 枠 + 記号 + 色 (色だけに頼らない)。文字は地に対して 4.5:1 以上 */
+  --error-fg: #8f2412;
+  --error-bg: #fbe7e1;
+  --error-border: #b3341d;
 
   /* 影: 中立の墨で 2 層以内 */
   --shadow-sm: 0 0.5px 1px rgba(35, 41, 53, .06), 0 2px 4px rgba(35, 41, 53, .04);
@@ -91,6 +97,7 @@
     --vermilion: #f0795f;
     --vermilion-lift: #f28c75;
     --vermilion-deep: #c9563d;
+    --vermilion-btn: #f0795f;
     --coral: #f5907a;
     --coral-soft: #3d2b25;
     --ok: #6fd49b;
@@ -101,6 +108,9 @@
     --free-bg: rgba(135, 182, 214, .14);
     --warn-banner-bg: #332d1e;
     --warn-banner-fg: #f0cd8f;
+    --error-fg: #ffc4b7;
+    --error-bg: #3a2220;
+    --error-border: #f0795f;
     --shadow-sm: 0 0.5px 1px rgba(0, 0, 0, .4), 0 2px 4px rgba(0, 0, 0, .28);
     --shadow-md: 0 1px 2px rgba(0, 0, 0, .4), 0 6px 16px rgba(0, 0, 0, .32);
     --shadow-btn: 0 1px 2px rgba(0, 0, 0, .45);
@@ -131,35 +141,42 @@ body {
 }
 
 /* ---- ヘッダー ---- */
+/* 表示言語の切替はヘッダー右のまま地球の小さなボタンにし、題名とタグラインの幅を確保して折り返しを減らす */
 .hdr {
-  display: flex;
+  display: grid;
+  grid-template-columns: 32px minmax(0, 1fr) 32px;
   align-items: center;
-  gap: 12px;
-  padding: 20px 16px 12px;
+  column-gap: 8px;
+  padding: 12px 16px 8px;
 }
 /* ヘッダーのマーク: ツールバーに出る拡張機能アイコンと同一の画像を使う (見た目の食い違いを作らない)。 */
 .mark {
-  flex-shrink: 0;
-  width: 40px; height: 40px;
+  grid-area: 1 / 1 / span 2;
+  width: 32px; height: 32px;
   object-fit: contain;
 }
 .hdr-title {
+  grid-area: 1 / 2;
   margin: 0;
   font-family: var(--display);
   font-size: 18px; font-weight: 600;
   line-height: 1.2;
 }
-.hdr-sub { margin: 4px 0 0; font-size: 11px; color: var(--ink-soft); text-wrap: balance; }
+.hdr-sub { grid-area: 2 / 2; margin: 4px 0 0; font-size: 12px; line-height: 1.4; color: var(--ink-soft); text-wrap: balance; }
 /* 日本語は文節の切れ目で折る (<html lang> は ui-localizer が設定)。非対応ブラウザーは balance のまま */
 @supports (word-break: auto-phrase) { .hdr-sub { word-break: auto-phrase; } }
 /* UI 言語の切替 (ヘッダー右)。幅は内容に合わせ、長い言語名でもタイトル側を押し潰さない */
-.hdr-text { flex: 1; min-width: 0; }
-.hdr-lang {
-  flex: 0 0 auto; max-width: 176px; margin-left: auto; padding: 4px 4px 4px 8px;
-  border: 1px solid var(--hair); border-radius: var(--r-sm);
-  background: var(--paper-2); color: var(--ink); font-size: 12px; font-family: var(--sans);
+.hdr-text { display: contents; }
+/* 地球のアイコンで、翻訳先の言語ではなく画面の表示言語の切替だと示す。select は透明にして全面に重ねる */
+.hdr-lang-wrap {
+  grid-area: 1 / 3 / span 2; position: relative; width: 32px; height: 32px;
+  display: flex; align-items: center; justify-content: center;
+  border: 1px solid var(--hair-strong); border-radius: var(--r-sm); background: var(--paper-2); color: var(--ink);
 }
-.hdr-lang:focus { outline: none; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft); }
+.hdr-lang-wrap:hover { background: var(--paper-3); }
+.hdr-lang-wrap:focus-within { outline: 2px solid var(--vermilion); outline-offset: 2px; }
+.hdr-lang { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font-size: 12px; font-family: var(--sans); }
+.hdr-lang option { background: var(--paper-2); color: var(--ink); }
 
 /* ---- タブ (ヘアラインの上を朱のインクが滑る) ---- */
 .tabs {
@@ -217,8 +234,15 @@ body {
   flex: 1; margin: 0;
   font-family: var(--display); font-size: 15px; font-weight: 600;
 }
-.blacklist-save-state { min-height: 1.4em; color: var(--ok); font-size: 11px; }
+.blacklist-save-state { min-height: 1.4em; color: var(--ok); font-size: 12px; text-align: right; }
+.blacklist-save-state.is-error { color: var(--error-fg); }
+.blacklist-save-state.is-error::before { content: "! "; font-weight: 600; }
 .blacklist-desc, .blacklist-help { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.65; }
+/* 行ごとの警告。無効な行と全サイト停止を、保存の成否とは別に出し続ける */
+.blacklist-issues {
+  margin: 0; padding: 8px 12px 8px 28px; font-size: 12px; line-height: 1.6; overflow-wrap: anywhere;
+  border: 1px solid var(--error-border); border-radius: var(--r-sm); background: var(--error-bg); color: var(--error-fg);
+}
 .blacklist-current-btn { align-self: flex-start; padding: 8px 12px; font-size: 12px; }
 .blacklist-current-btn:disabled { opacity: .45; cursor: not-allowed; box-shadow: none; }
 /* 外側のカード r16 / padding 16 の内側。面の階層を保つため一段小さい r8 */
@@ -231,8 +255,8 @@ body {
   font: 12px/1.65 ui-monospace, "Cascadia Code", "SFMono-Regular", Consolas, monospace;
   transition: border-color .18s var(--ease), box-shadow .18s var(--ease);
 }
-.blacklist-input:focus { border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft); outline: none; }
-.blacklist-input::placeholder { color: var(--ink-soft); opacity: .72; }
+.blacklist-input:focus { border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft); outline: 2px solid transparent; }
+.blacklist-input::placeholder, .key-row input::placeholder { color: var(--ink-soft); opacity: 1; }
 
 /* ---- サービス一覧 (選択 + キー入力を合体したカード) ---- */
 .provider-list { display: flex; flex-direction: column; gap: 8px; }
@@ -252,13 +276,29 @@ body {
   transition: background .18s var(--ease);
 }
 .pc-head:hover { background: var(--hover); }
+/* カードの overflow:hidden で外側の outline は切れるので内側へ描く。左の選択罫 (0〜3px) と重ならない位置にする */
+.pc-head:focus-visible { outline-offset: -6px; border-radius: var(--r-md); }
 .pc-body { padding: 0 16px 12px; display: flex; flex-direction: column; gap: 8px; }
 .pc-foot { display: flex; align-items: center; gap: 8px; min-height: 16px; }
 
-/* アコーディオン: キー入力は選択中サービスのカードだけ開く (プロバイダが増えても縦に伸びすぎない)。
-   未選択カードはヘッダ(ラジオ + 名前 + バッジ)だけのコンパクト表示。 */
-.provider-card:not(.selected) .pc-body { display: none; }
-.provider-card.selected .pc-body { animation: fadeIn .2s var(--ease) both; }
+/* アコーディオン: 開くカードは 1 枚 (既定は使用中のサービス。開くボタンで使うサービスを変えずに切り替える)。
+   閉じたカードはヘッダ(ラジオ + 名前 + バッジ + 開くボタン)だけのコンパクト表示。 */
+.provider-card:not(.open) .pc-body { display: none; }
+.provider-card.open .pc-body { animation: fadeIn .2s var(--ease) both; }
+.pc-row { display: flex; align-items: center; }
+.pc-row .pc-head { flex: 1; min-width: 0; padding-right: 8px; }
+/* 開くボタンの分だけ狭いので、長いバッジの言語では名前を省略せず折り返す */
+.pc-row .pc-head .pi-name { white-space: normal; }
+.pc-expand {
+  display: inline-flex; align-items: center; justify-content: center; flex-shrink: 0;
+  width: 28px; height: 28px; margin-right: 8px; padding: 0; cursor: pointer;
+  border: 1px solid var(--hair-strong); border-radius: var(--r-sm); background: var(--paper-2); color: var(--ink);
+}
+.pc-expand:hover { background: var(--paper-3); }
+.pc-expand[aria-expanded="true"] .ico { transform: rotate(180deg); }
+.pc-verify { font-size: 12px; line-height: 1.55; color: var(--ink-soft); }
+.pc-verify.is-warn { color: var(--error-fg); }
+.provider-group { margin: 4px 0 0; font-size: 12px; font-weight: 600; color: var(--ink-soft); }
 
 /* モデル一覧は選択中カードのアコーディオン内に入る (キー + モデルを 1 枚のカードにまとめる)。
    キー欄との間にヘアラインを引いて視覚的に分ける。 */
@@ -290,7 +330,7 @@ body {
   box-shadow: inset 0 1px 0 var(--sheen), var(--shadow-sm);
   transition: border-color .18s var(--ease), box-shadow .18s var(--ease);
 }
-.sel:focus { outline: none; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft), var(--shadow-sm); }
+.sel:focus { outline: 2px solid transparent; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft), var(--shadow-sm); }
 /* 翻訳元/翻訳先の 2 列セレクトは列が狭い。fr「Détecter la langue」・de「Sprache erkennen」が切れないよう、余白と字を少し詰める */
 .row.two .sel { padding: 8px 4px 8px 8px; font-size: 12px; }
 
@@ -308,7 +348,7 @@ body {
   background: var(--paper-2); color: var(--ink);
 }
 .swap-btn:hover:not(:disabled) { border-color: var(--hair-strong); background: var(--hover); }
-.swap-btn:focus-visible { outline: none; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft); }
+.swap-btn:focus-visible { outline: 2px solid transparent; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft); }
 .swap-btn:disabled { opacity: .45; cursor: not-allowed; }
 #translation-style:disabled, #custom-prompt:disabled { opacity: .6; cursor: not-allowed; }
 
@@ -341,9 +381,9 @@ body {
 .model-item { position: relative; }
 .model-item.selected { background: var(--paper-3); }
 .model-item.selected::before { content: ""; position: absolute; left: 0; top: 8px; bottom: 8px; width: 3px; background: var(--vermilion); }
-.mi-name { flex: 1; font-size: 11px; font-family: ui-monospace, "SF Mono", monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.mi-cost { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; font-size: 11px; color: var(--ink-soft); }
-.mi-track { width: 56px; height: 4px; border-radius: 2px; background: var(--paper-3); overflow: hidden; }
+.mi-name { flex: 1; min-width: 0; font-size: 11px; font-family: ui-monospace, "SF Mono", monospace; overflow-wrap: anywhere; }
+.mi-cost { flex: 0 0 auto; display: flex; align-items: center; justify-content: flex-end; gap: 8px; font-size: 11px; color: var(--ink-soft); }
+.mi-track { width: 40px; height: 4px; border-radius: 2px; background: var(--paper-3); overflow: hidden; }
 /* コストの相対バーだけは階調に意味がある (安い=藍 → 高い=朱) ためグラデーションを残す */
 .mi-bar { display: block; height: 100%; border-radius: 2px; background: linear-gradient(90deg, var(--free), var(--coral), var(--vermilion)); }
 
@@ -359,8 +399,9 @@ body {
   min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   color: var(--ink-soft); font: 11px ui-monospace, "SF Mono", monospace; text-align: right;
 }
-.reasoning-effort-select { font-size: 12px; }
-.reasoning-effort-help { margin: 0; color: var(--ink-soft); font-size: 11px; line-height: 1.55; }
+/* 「自動: 推論 OFF」の併記が長い言語でも切れないよう左右の余白を詰める */
+.reasoning-effort-select { font-size: 12px; padding-left: 8px; padding-right: 4px; }
+.reasoning-effort-help { margin: 0; color: var(--ink-soft); font-size: 12px; line-height: 1.55; }
 
 /* ---- 設定群 (全ページ自動翻訳 / FAB / 選択翻訳 / 画像翻訳ボタン) ---- */
 .opts {
@@ -384,7 +425,7 @@ body {
 .btn:active { transform: translateY(1px); }
 /* 主ボタンだけが朱を面で持つ。単色 + 中立の小さい影 */
 .btn.primary {
-  background: var(--vermilion);
+  background: var(--vermilion-btn);
   border-color: var(--vermilion-deep);
   color: #fffaf4;
   box-shadow: var(--shadow-btn);
@@ -404,11 +445,47 @@ body {
 }
 .btn.ghost:hover { background: var(--hover); border-color: var(--hair-strong); }
 
-.status { min-height: 16px; font-size: 12px; color: var(--ink-soft); text-align: center; }
+.status { min-height: 16px; font-size: 12px; color: var(--ink-soft); text-align: center; overflow-wrap: anywhere; }
+.status-box.is-error, .qt-out.err {
+  border: 1px solid var(--error-border); border-radius: var(--r-sm);
+  background: var(--error-bg); color: var(--error-fg);
+}
+.status-box.is-error { display: grid; grid-template-columns: 16px 1fr; gap: 8px; padding: 8px 12px; }
+.status-box.is-error .status { color: inherit; text-align: left; }
+.status-box.is-error .mini-btn { grid-column: 2; justify-self: start; }
+/* 失敗の記号 (丸の中の !) */
+.status-box.is-error::before, .qt-out.err .txt::before {
+  content: "!"; display: inline-flex; align-items: center; justify-content: center;
+  width: 16px; height: 16px; border: 1.5px solid currentColor; border-radius: 50%;
+  font-size: 11px; font-weight: 600; line-height: 1;
+}
+.qt-out.err .txt::before { margin-right: 8px; vertical-align: -3px; }
+
+/* 翻訳タブの小さな操作ボタン (サービス変更・再試行) */
+.mini-btn {
+  min-height: 24px; padding: 4px 12px; flex-shrink: 0; cursor: pointer;
+  border: 1px solid var(--hair-strong); border-radius: var(--r-sm);
+  background: var(--paper-2); color: var(--ink); font: 600 12px var(--sans);
+}
+.mini-btn:hover:not(:disabled) { background: var(--paper-3); }
+.mini-btn:disabled { opacity: .5; cursor: default; }
+.qt-retry { align-self: flex-start; margin-top: 8px; }
+.row-btn { margin-top: 8px; }
+.status-cancel { display: block; margin: 8px auto 0; }
+.page-state { font-size: 12px; color: var(--ink-soft); text-align: center; }
+
+/* 使用中のサービス / モデル */
+.active-service { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; }
+.active-text { flex: 1 1 180px; min-width: 0; }
+.active-name { font-size: 12px; font-weight: 600; overflow-wrap: anywhere; }
+
+/* モデル一覧の更新失敗。空の間は行の余白を作らない (live region は DOM に残す) */
+.model-refresh-state { font-size: 12px; line-height: 1.55; color: var(--error-fg); background: var(--error-bg); border: 1px solid var(--error-border); border-radius: var(--r-sm); padding: 8px 12px; }
+.model-refresh-state:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 /* API・クイック翻訳タブの保存結果 (role="status")。失敗 (.is-error) だけ目に見える文言で出し、
    それ以外 (キー保存成功の「保存済み」など) は支援技術にだけ伝わるよう視覚的に隠す (領域は DOM に残して読み上げる) */
-.save-state { font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--vermilion); }
-.save-state:not(.is-error) {
+.save-state { font-size: 12px; font-weight: 600; line-height: 1.5; color: var(--error-fg); }
+.sr-only, .save-state:not(.is-error) {
   position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
   overflow: hidden; clip-path: inset(50%); white-space: nowrap;
 }
@@ -421,12 +498,17 @@ body {
   border: 1px solid rgba(141, 97, 32, .16);
   box-shadow: var(--shadow-sm);
 }
-.link-btn { background: none; border: none; color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+/* 文字リンクではなく小さなボタン型にし、当たり判定を 24px 以上にする */
+.link-btn, a.hint {
+  display: inline-flex; align-items: center; min-height: 24px; padding: 2px 8px;
+  border: 1px solid var(--hair-strong); border-radius: var(--r-sm); background: var(--paper-2); cursor: pointer;
+}
+.link-btn { color: var(--ink); font: 600 12px var(--sans); white-space: nowrap; }
+.link-btn:hover, a.hint:hover { background: var(--paper-3); }
 .hidden { display: none !important; }
 
 /* ---- API設定タブ (キー入力・キー取得リンク) ---- */
-.note { margin: 0; font-size: 11px; color: var(--ink-soft); line-height: 1.6; }
-.pc-foot .hint { font-size: 11px; }
+.note { margin: 0; font-size: 12px; color: var(--ink-soft); line-height: 1.6; }
 /* キー保存時に一瞬出る保存済み表示 (blur 自動保存のフィードバック)。状態バッジなので pill。動きは opacity だけ */
 .saved-mark {
   margin-left: auto;
@@ -448,21 +530,23 @@ body {
   box-shadow: inset 0 1px 2px rgba(35, 41, 53, .06);
   transition: border-color .18s var(--ease), box-shadow .18s var(--ease);
 }
-.key-row input:focus { outline: none; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft), inset 0 1px 2px rgba(35, 41, 53, .06); }
+.key-row input:focus { outline: 2px solid transparent; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft), inset 0 1px 2px rgba(35, 41, 53, .06); }
 .toggle { border: 1px solid var(--hair); background: var(--paper-2); color: var(--ink-soft); border-radius: var(--r-sm); padding: 0 12px; cursor: pointer; font-size: 12px; transition: color .18s var(--ease), background .18s var(--ease); }
 .toggle:hover { color: var(--ink); background: var(--hover); }
 /* キー取得リンク: 墨系 + 下線で押せると分かるようにする (朱は使わない) */
-.hint { font-size: 11px; color: var(--ink-soft); }
-a.hint { text-decoration: underline; text-underline-offset: 2px; }
-a.hint:hover { color: var(--ink); }
+.hint { font-size: 12px; color: var(--ink-soft); }
+a.hint { color: var(--ink); text-decoration: none; }
 
 /* ---- スイッチフィールド (オプション行) ---- */
 .switch-field { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; }
 .switch-field + .switch-field { border-top: 1px solid var(--hair); }
 .switch-label { font-size: 12px; font-weight: 600; line-height: 1.45; }
-.switch-field input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--vermilion); cursor: pointer; flex-shrink: 0; }
-.switch-text { flex: 1; }
-.switch-desc { font-size: 11px; color: var(--ink-soft); margin-top: 4px; line-height: 1.55; }
+.switch-field input[type="checkbox"] { width: 24px; height: 24px; accent-color: var(--vermilion); cursor: pointer; flex-shrink: 0; }
+/* 無効の四角は color-scheme に合わせたネイティブ描画のまま (薄めると読めない)。ラベルも薄い墨にして押せないことを示す */
+.switch-field input[type="checkbox"]:disabled { cursor: not-allowed; }
+.switch-field:has(input[type="checkbox"]:disabled) .switch-label { color: var(--ink-soft); }
+.switch-text { flex: 1; min-width: 0; }
+.switch-desc { font-size: 12px; color: var(--ink-soft); margin-top: 4px; line-height: 1.55; }
 
 /* 選択翻訳の表示方法セレクタ (switch-text 内のサブ行)。選択翻訳は常時有効なので ON/OFF トグルは持たない。 */
 .sub-field { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
@@ -471,19 +555,12 @@ a.hint:hover { color: var(--ink); }
 .sel-sm:disabled { opacity: .5; cursor: default; }
 
 /* フローティングボタンの不透明度スライダー (show-fab OFF のとき disabled で淡くなる) */
-.range { flex: 1; height: 4px; accent-color: var(--vermilion); cursor: pointer; }
+.range { flex: 1; min-width: 0; height: 24px; accent-color: var(--vermilion); cursor: pointer; }
 .range:disabled { opacity: .45; cursor: default; }
 .range-val { font-size: 11px; color: var(--ink-soft); min-width: 36px; text-align: right; }
 
 /* ---- クイック翻訳 ---- */
-.qt-head { display: flex; align-items: center; gap: 8px; color: var(--ink); padding: 0 4px; }
-.qt-title { font-size: 12px; font-weight: 600; }
-.qt-note { font-size: 11px; color: var(--ink-soft); }
-/* 言語の向きを示す小さなチップ。朱は使わず中立にする */
-.qt-dir { margin-left: auto; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; color: var(--ink-soft);
-  background: var(--paper-3); border: 1px solid var(--hair); padding: 2px 8px; border-radius: var(--r-sm); white-space: nowrap; }
-
-.qt-body { margin-top: 12px; }
+.qt-body > .switch-desc { margin: 0 0 8px; }
 
 /* 入力(凹み) → 出力(面) の対で、上下の階調を反転させて役割を分ける */
 .qt-in {
@@ -492,8 +569,8 @@ a.hint:hover { color: var(--ink); }
   box-shadow: inset 0 1px 2px rgba(35, 41, 53, .06);
   transition: border-color .18s var(--ease), box-shadow .18s var(--ease);
 }
-.qt-in::placeholder { color: var(--ink-soft); opacity: .7; }
-.qt-in:focus { outline: none; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft), inset 0 1px 2px rgba(35, 41, 53, .06); }
+.qt-in::placeholder { color: var(--ink-soft); opacity: 1; }
+.qt-in:focus { outline: 2px solid transparent; border-color: var(--vermilion); box-shadow: 0 0 0 2px var(--coral-soft), inset 0 1px 2px rgba(35, 41, 53, .06); }
 
 .qt-mid { display: flex; align-items: center; justify-content: center; gap: 8px; height: 24px; }
 .qt-mid::before, .qt-mid::after { content: ""; height: 1px; flex: 1; background: var(--hair); }
@@ -511,9 +588,8 @@ a.hint:hover { color: var(--ink); }
   box-shadow: var(--shadow-sm);
   white-space: pre-wrap; overflow-wrap: break-word;
 }
-.qt-out:empty::before { content: attr(data-ph); color: var(--ink-soft); opacity: .65; }
+.qt-out:empty::before { content: attr(data-ph); color: var(--ink-soft); }
 .qt-out .txt { animation: fadeIn .2s var(--ease) both; }
-.qt-out.err { color: var(--vermilion); }
 /* 翻訳中の表面シマー (FAB と同じ手法。光沢は控えめに) */
 .qt.busy .qt-out::after {
   content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none;
@@ -528,7 +604,7 @@ a.hint:hover { color: var(--ink); }
 /* ボタンが増えて幅 360px に収まらないときはボタン内で改行させず (nowrap) 行ごと折り返す */
 .qt-foot { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .qt-count { font-size: 11px; color: var(--ink-soft); }
-.qt-count.over { color: var(--vermilion); font-weight: 600; }
+.qt-count.over { color: var(--error-fg); font-weight: 600; }
 /* 操作ボタンは 1 行に等分で並べる。長い言語でだけ折り返す (1 個だけ取り残さないよう等分の flex-grow) */
 .qt-actions { display: flex; flex-wrap: wrap; gap: 4px; }
 .qt-actions .qt-mini { flex: 1 1 auto; text-align: center; }
@@ -539,11 +615,12 @@ a.hint:hover { color: var(--ink); }
   box-shadow: var(--shadow-sm);
   transition: color .18s var(--ease), border-color .18s var(--ease), background .18s var(--ease);
 }
-.qt-mini:hover { color: var(--ink); border-color: var(--hair-strong); background: var(--hover); }
+.qt-mini:hover:not(:disabled) { color: var(--ink); border-color: var(--hair-strong); background: var(--hover); }
+.qt-mini:disabled { opacity: .45; cursor: default; box-shadow: none; }
 .qt-mini.copy.done { color: var(--ok); border-color: var(--ok); background: var(--ok-bg); }
 .qt-mini.speaking { color: var(--ink); border-color: var(--hair-strong); background: var(--paper-3); } /* 読み上げ中 (再クリックで停止) */
 @media (prefers-reduced-motion: reduce) {
-  .pane.is-active, .provider-card.selected .pc-body { animation: none !important; }
+  .pane.is-active, .provider-card.open .pc-body { animation: none !important; }
   .tab-ink { transition: none; }
   .qt-out .txt { transition: none !important; animation: none !important; }
   .qt.busy .qt-spin { animation: none; }
@@ -556,7 +633,14 @@ a.hint:hover { color: var(--ink); }
    ここは置き場所と配色の受け渡しだけを持つ。 */
 .support-footer { margin-top: 16px; }
 
+/* 全タブに出るので、横並びの低いボタンにする。幅を内容に合わせるとボタンの文言が折り返すので全幅にする。
+   font-size は問い合わせフォームにも継承されるので変えない */
 kagayoi-support-footer {
+  --kgs-direction: row;
+  --kgs-button-height: 32px;
+  --kgs-button-padding: 4px 10px;
+  --kgs-gap: 4px;
+  --kgs-radius: var(--r-sm);
   --kgs-color-scheme: light dark;
   --kgs-surface: var(--paper);
   --kgs-border: var(--rule);

@@ -18,5 +18,7 @@ chat/completions・Bearer・usage 同形・`/models` 一覧・OpenAI 画像形�
 - `reasoningEfforts[provider][model]` に明示値だけを保存する。「自動（推奨）」は翻訳向けの最小値を使う。
 - `providers.js` の `reasoningProfile` が popup の選択肢と request builder の検証を共有し、受理しない値は自動値へ戻す。
 - 変換先: OpenAI/xAI/Groq は `reasoning_effort`、OpenRouter/Fugu は `reasoning`、DeepSeek Flash/v4 は thinking toggle + effort、Anthropic は `output_config.effort`、Gemini 2.5 は thinking budget、Gemini 3+ は `thinkingLevel`。`tuneReasoning` が互換でない制御だけをprovider/model別に吸収する。
+- 推論OFF は `none`。OFF にできるモデルにだけ出し、自動値と同じでも popup に明示する。Anthropic は `thinking:disabled`（Sonnet 5.5 だけ `between_tools`）+ `effort:"low"` で、深度を指定したときは `thinking` を送らない。Opus 5.5 / Fable / Mythos は常時思考で OFF 不可。
+- 能力表の意味を変えたら `MODEL_LIST_CACHE_VERSION` と `PRICING_VERSION` を上げる（キャッシュが同梱表より優先されるため）。
 - 通常・stream・画像の全経路へ同じ値を渡し、effort 変更時は翻訳キャッシュキーも分ける。
 - 未知モデルには推論量も温度も推測して送らず、プロバイダの既定に任せる。
