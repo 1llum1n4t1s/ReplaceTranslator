@@ -5,11 +5,9 @@
 - 配信は `main` のコミットに付けた軽量タグ `v<版>` の push で起動する（release branch は使わない）。`publish.yml` は Secrets を使う step より前の guard で、タグの形・軽量タグ・`main` の祖先・manifest の版との一致を確かめる。
 
 ## ストア掲載情報
-リポジトリルートで実行する。AMO 更新は公開依頼時のみ実行し、事前に同じコマンドへ `--dry-run` を付けて入力を確認する。
+AMO の掲載情報の更新は公開依頼時のみ、Edictora の `amo` で行う（手順は vava Skill の Firefox AMO 節）。対象と正本は `%APPDATA%\Edictora\config.json` の `amoAddons` にある `replace-translator` の設定で、公開前に `edictora_amo_diff`（`edictora amo diff --item 'replace-translator'`）で差分を確認する。`push` は下書きがなく即公開されうる。
 
-```powershell
-bun "$HOME/.agents/skills/vava/scripts/update-amo-listing.mjs" --slug 'replace-translator' --listing 'ja=webstore/store-listing.firefox.ja.txt' --listing 'en-US=webstore/store-listing.firefox.en.txt' --privacy 'ja=docs/privacy-policy.md' --privacy 'en-US=docs/privacy-policy-en.md' --name 'ja=Replace AI Translator API' --name 'en-US=Replace AI Translator API' --homepage 'https://github.com/1llum1n4t1s/ReplaceTranslator' --support-url 'https://github.com/1llum1n4t1s/ReplaceTranslator/issues' --category 'other'
-```
+掲載文の正本は `webstore/store-listing.firefox.{ja,en}.txt`。`■` 見出しと末尾の `=== END ===` は抽出範囲の目印なので形を変えない。スクリーンショットはこの設定の対象外で、AMO Developer Hub から手動でアップロードする。
 
 ## AMO 公開の HTTP 境界
 公開 workflow は生成した最終 XPI を既存の配布物検証へ通し、SHA-256・GUID・version を `scripts/Publish-Amo.ps1`（PowerShell 7.2 以上）へ渡す。JWT 認証・全ページの非公開 listed 版検査・upload 検証・GUID に対する PUT 提出の受付応答まで確認する。XPI の同一 snapshot を hash 検証と送信に使い、保存 UUID の再利用・重複・不明な受付結果は停止する。CI 成功は審査完了・ストア公開を意味しない。旧 web-ext sign/承認タイムアウトを成功化する手順へ戻さない。

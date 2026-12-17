@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 export function parseListing(text) {
   const sections = [];
   for (const line of text.split(/\r?\n/)) {
+    if (line === '=== END ===') break;
     if (line.startsWith('■')) sections.push([]);
     else if (sections.length) sections.at(-1).push(line);
   }

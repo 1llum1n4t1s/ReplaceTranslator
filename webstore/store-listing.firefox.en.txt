@@ -2,6 +2,7 @@
 Firefox AMO listing (parsed by scripts/New-AmoMetadata.mjs -> amo-metadata.json)
 Sections in order: Name -> Summary -> Description. Lines before the first ■ are ignored.
 Inside the description use [brackets] for sub-headings, not ■ (a new ■ starts a new section).
+(Parsing stops at the "=== END ===" line, which also marks the end of Edictora's extraction range.)
 ============================================================
 
 ■ Name (AMO max 50 chars)
@@ -32,3 +33,4 @@ Translate the page you are viewing in place using the cloud LLM of your choice. 
 
 [About API keys]
 In line with each provider's terms, this extension works with API keys (API tokens) only. It does not reuse consumer chat-plan logins. To try it for free, a provider with a free tier or the no-key MyMemory option is a good start.
+=== END ===
