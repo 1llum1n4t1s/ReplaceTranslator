@@ -70,7 +70,7 @@ jobs:
             echo "::error::実行 ref ($REF_NAME) が v$INPUT_VERSION ではありません。--ref v$INPUT_VERSION を指定してください"
             exit 1
           fi
-          manifest_version=$(grep -oP '(?<="version": ")[^"]+' manifest.json)
+          manifest_version=$(jq -r '.version' manifest.json)
           if [ "$manifest_version" != "$INPUT_VERSION" ]; then
             echo "::error::manifest の版 ($manifest_version) が入力 ($INPUT_VERSION) と一致しません"
             exit 1
