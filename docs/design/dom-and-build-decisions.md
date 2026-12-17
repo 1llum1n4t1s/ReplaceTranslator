@@ -10,7 +10,7 @@
 
 ## 動的DOM追従と復元可能な置換
 
-MutationObserver、IntersectionObserver、ResizeObserverと遅延再走査を組み合わせ、SPA、無限スクロール、open Shadow DOM、遅延描画を追跡する。SPAのURL変化はルートごとの新しいページ実行として扱い、言語判定、件数・文字数予算（APIへ送る一意要素単位で、送信時に数える）、進捗、observer、旧DOM参照を再初期化する。原文と拡張機能が書いた訳文を区別し、仮想DOMによる書き戻しと実際の文言更新を別処理にする。closed Shadow DOMと小さなiframeは対象外という境界を持つ。
+MutationObserver、IntersectionObserver、ResizeObserverと遅延再走査を組み合わせ、SPA、無限スクロール、open Shadow DOM、遅延描画を追跡する。遅延再走査は短い時間で区切ってメインスレッドを譲り、長いページの操作を妨げない。譲る間にDOMや実行状態が変わり得るため、再開時に有効性を確かめ直す。SPAのURL変化はルートごとの新しいページ実行として扱い、言語判定、件数・文字数予算（APIへ送る一意要素単位で、送信時に数える）、進捗、observer、旧DOM参照を再初期化する。原文と拡張機能が書いた訳文を区別し、仮想DOMによる書き戻しと実際の文言更新を別処理にする。closed Shadow DOMと小さなiframeは対象外という境界を持つ。
 
 ## Chrome manifestを単一ソースにするクロスブラウザ配布
 
