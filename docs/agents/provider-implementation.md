@@ -4,7 +4,7 @@
 1. `src/lib/translation-core.js` の `Providers` に定義（`requiresKey`/`batch`/`visionModel`/`defaultModel`/`models`/`keyUrl` 等）を足し、`Providers.ids` に id を追加する。`DEFAULT_SETTINGS.apiKeys`/`models` は `Providers.ids` から自動導出されるので手で足さない。
 2. `src/lib/providers.js` の `buildRequest`/`parseResponse`/`parseUsage`/`buildModelsRequest`/`parseModels` に分岐を足す。
 3. `test/providers.test.js` にケースを足す。
-4. popup は静的カードを1個足すだけ。`popup.html` に `.provider-card[data-provider="X"]` を足し、既存カードの構造に従う。見出しは `button.pc-head[role="radio"][aria-checked][data-provider="X"]` 内に名前 `span#pname-X` とバッジ `[data-badge]`。キー入力 `input#key-X` は `aria-labelledby="pname-X key-X"` + `data-i18n-aria-label="ariaApiKey"`。取得リンクは `a#link-X`（キー不要の MyMemory は取得リンクを置かず説明文だけ）。`popup.js` の `setLinks`/`reflectKeys`/`bindKeyAutosave` は `Providers.ids` をループするので個別配線は不要。
+4. popup は静的カードを1個足すだけ。`popup.html` に `.provider-card[data-provider="X"]` を足し、既存カードの構造に従う。見出しは `button.pc-head[role="radio"][aria-checked][data-provider="X"]` 内に名前 `span#pname-X` とバッジ `[data-badge]`。キー入力 `input#key-X` は `aria-labelledby="pname-X key-X"` + `data-i18n-attr="aria-label:ariaApiKey"`。取得リンクは `a#link-X`（キー不要の MyMemory は取得リンクを置かず説明文だけ）。`popup.js` の `setLinks`/`reflectKeys`/`bindKeyAutosave` は `Providers.ids` をループするので個別配線は不要。
 5. 方式は API キーのみ（ブラウザ拡張からのサブスクのログインセッション流用は大手3社の ToS 違反）。
 
 ## OpenAI 互換

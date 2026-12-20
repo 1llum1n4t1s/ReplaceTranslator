@@ -37,7 +37,7 @@ const ACTIONS_GLOBALS = {
 };
 
 const COMMON_RULES = {
-  // IIFE wrap 化は段階的に行う方針のため top-level の no-implicit-globals は warn 止まり。
+  // src の JS は IIFE 化済みで top-level 宣言は無い。no-implicit-globals は新規の漏れを知らせるため warn にしている。
   "no-implicit-globals": "warn",
   "no-undef": "error",
   "no-unused-vars": [

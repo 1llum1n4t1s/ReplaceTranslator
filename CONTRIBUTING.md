@@ -17,7 +17,7 @@
 - `src/content/image-translator.js` + `image-translator.css` — 画像内テキストの翻訳オーバーレイ（ホバー/右クリックの手動・LLM vision）
 - `src/popup/` — ポップアップ UI（4タブ「翻訳 / クイック翻訳 / API設定 / 除外リスト」。設定は popup に統合済み、options ページは廃止）
 - `icons/` — commit 済み `icon{16,48,128}.png`（原本 `icon.svg` はストア画像用として `webstore/icon.svg`）
-- `_locales/{en,ja}/messages.json` — i18n
+- `_locales/<lang>/messages.json` — i18n（9言語: de/en/es/fr/ja/ko/pt_BR/zh_CN/zh_TW。キー集合は全言語で揃える）
 - `test/` — Bun の node:test 互換テスト（`bun test`。共有ヘルパーは `_source.js` / `_load-actions.js` / `_worker-harness.js`）
 - `webstore/` — ストア掲載素材（共通キット `vitrina/` + `store-assets.json` + `fixtures/` + `store-assets.steps.mjs` → `images/<locale>/`（9言語）、CWS/AMO listing テキスト）
 - `scripts/New-AmoMetadata.mjs` — AMO listing メタデータ（`amo-metadata.json`）生成スクリプト
