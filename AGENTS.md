@@ -17,8 +17,8 @@ popup / FAB / 右クリック → background(SW)（API キー保管・代理 fet
 - 設定は必ず `SettingsSchema.normalize` を通す
 - DOM 構築に innerHTML を使わない（`createElement` + `textContent` + `replaceChildren()`。AMO 静的解析と XSS 対策）
 - JSDoc コメント内に `*/` を生成する文字列（例: `gpt-5*/o*`）を書かない
-- UI 文言は `_locales/{en,ja}/messages.json`、HTML は `data-i18n`、JS は `chrome.i18n.getMessage`。文言は en/ja の両方に足す
-- `src/shared/` の共通問い合わせ JS・CSS は逐語コピーなので直接編集しない
+- UI 文言は `_locales/<lang>/messages.json`（9言語）、HTML は `data-i18n`、JS は `ExtUtil.tr` / `Localizer.t`（拡張内で選んだ表示言語を反映するため）。キーの追加・削除は全言語で揃える（一致を検査するテストは無い）
+- `src/shared/` の共通問い合わせ JS・CSS と `ui-localizer.js` は逐語コピーなので直接編集しない
 
 ## 詳細文書（変更前に該当ファイルを読む）
 - プロバイダ・推論設定を足す・変える前に [docs/agents/provider-implementation.md](docs/agents/provider-implementation.md) を読む

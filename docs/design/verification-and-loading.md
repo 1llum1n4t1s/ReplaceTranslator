@@ -15,4 +15,4 @@
 
 ## 常駐と遅延読込
 
-トップフレームの常駐JSは軽量な `actions.js`、FAB、画像の操作受付に限定する。設定・翻訳ポリシーは `translation-core.js`、画像の描画は `image-renderer.js`、選択翻訳のJS/CSSは利用時に読む。選択翻訳は専用pingのackで初期化を確認する。画像rendererのロード要求は自拡張content限定とし、SWは送信元tab/frameへの固定パス注入だけを許可する。ロード待機中も復元とcontext失効を優先し、古い要求を送信・描画しない。
+トップフレームの常駐JSは軽量な `ui-localizer.js`、`actions.js`、FAB、画像の操作受付に限定する。設定・翻訳ポリシーは `translation-core.js`、画像の描画は `image-renderer.js`、選択翻訳のJS/CSSは利用時に読む。選択翻訳は専用pingのackで初期化を確認する。画像rendererのロード要求は自拡張content限定とし、SWは送信元tab/frameへの固定パス注入だけを許可する。ロード待機中も復元とcontext失効を優先し、古い要求を送信・描画しない。
