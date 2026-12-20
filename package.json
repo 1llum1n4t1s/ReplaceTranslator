@@ -43,7 +43,7 @@
     "semver": ">=7.8.6 <8",
     "css-what": ">=8.1.0 <9"
   },
-  "packageManager": "bun@1.4.5",
+  "packageManager": "bun@1.5.0",
   "trustedDependencies": [],
   "patchedDependencies": {
     "@eslint/eslintrc@3.3.7": "patches/@eslint%2Feslintrc@3.3.7.patch",
