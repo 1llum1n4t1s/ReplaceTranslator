@@ -64,7 +64,6 @@
   "warnNoKey": { "message": "No API key set for this provider." },
   "warnSetKey": { "message": "Open API settings" },
   "badgeKeyRequired": { "message": "Needs key" },
-  "badgeKeySet": { "message": "API key saved" },
   "badgeFree": { "message": "No key" },
   "optAutoTranslate": { "message": "Auto-translate every page" },
   "optAutoTranslateDesc": { "message": "Translates every page you open. This uses more of your API quota, so turn it on only when you need it." },

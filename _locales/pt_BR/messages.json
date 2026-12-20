@@ -64,7 +64,6 @@
   "warnNoKey": { "message": "Nenhuma chave de API definida para este provedor." },
   "warnSetKey": { "message": "Abrir Configurações da API" },
   "badgeKeyRequired": { "message": "Requer chave" },
-  "badgeKeySet": { "message": "Chave de API salva" },
   "badgeFree": { "message": "Sem chave" },
   "optAutoTranslate": { "message": "Traduzir todas as páginas automaticamente" },
   "optAutoTranslateDesc": { "message": "Traduz todas as páginas que você abrir. Isso consome mais da sua cota de API, então ative somente quando precisar." },

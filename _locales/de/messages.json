@@ -64,7 +64,6 @@
   "warnNoKey": { "message": "Für diesen Anbieter ist kein API-Schlüssel festgelegt." },
   "warnSetKey": { "message": "API-Einstellungen öffnen" },
   "badgeKeyRequired": { "message": "Schlüssel nötig" },
-  "badgeKeySet": { "message": "API-Schlüssel gespeichert" },
   "badgeFree": { "message": "Ohne Schlüssel" },
   "optAutoTranslate": { "message": "Jede Seite automatisch übersetzen" },
   "optAutoTranslateDesc": { "message": "Übersetzt jede Seite, die Sie öffnen. Das verbraucht mehr von Ihrem API-Kontingent, schalten Sie es daher nur bei Bedarf ein." },

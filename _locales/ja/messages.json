@@ -64,7 +64,6 @@
   "warnNoKey": { "message": "このサービスの API キーが未設定です。" },
   "warnSetKey": { "message": "API設定へ" },
   "badgeKeyRequired": { "message": "要キー" },
-  "badgeKeySet": { "message": "API キー設定済み" },
   "badgeFree": { "message": "キー不要" },
   "optAutoTranslate": { "message": "全ページ自動翻訳" },
   "optAutoTranslateDesc": { "message": "開いたページを自動で翻訳します。API の利用量が増えるので、必要なときだけ ON にしてください。" },

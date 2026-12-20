@@ -64,7 +64,6 @@
   "warnNoKey": { "message": "尚未設定此服務的 API 金鑰。" },
   "warnSetKey": { "message": "開啟API設定" },
   "badgeKeyRequired": { "message": "需金鑰" },
-  "badgeKeySet": { "message": "金鑰已儲存" },
   "badgeFree": { "message": "免金鑰" },
   "optAutoTranslate": { "message": "自動翻譯每個頁面" },
   "optAutoTranslateDesc": { "message": "會翻譯您開啟的每個頁面。這會消耗較多 API 額度，請只在需要時開啟。" },
