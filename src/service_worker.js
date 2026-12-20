@@ -1828,9 +1828,16 @@ if (typeof importScripts === "function") {
     if (res && res.ok && Array.isArray(res.translations) && res.translations.length === missTexts.length) {
       const bad = TranslationBatch.wrongLanguageIndices(settings.targetLang, missTexts, res.translations);
       if (bad.length) {
+        // 正常な訳は送り直しを待たずに先に適用させる (待たされるのを誤言語の要素だけにする)。
+        const badSet = new Set(bad);
+        const earlyDeliveries = [];
+        for (let i = 0; i < missTexts.length; i++) {
+          if (!badSet.has(i)) earlyDeliveries.push(sendTranslationPartial(tabId, frameId, batchId, missIndices[i], res.translations[i]));
+        }
         const retry = await withProviderSlot(settings, signal, () =>
           translateWithHeal({ ...settings, strictLanguage: true }, bad.map((i) => missTexts[i]), bad.map((i) => missContexts[i]), signal, null, tabId, frameId, true)
         );
+        await Promise.all(earlyDeliveries); // 最終応答 (sendResponse) より先に content へ届いた状態にする
         const next = res.translations.slice();
         if (retry && retry.ok && Array.isArray(retry.translations) && retry.translations.length === bad.length) {
           bad.forEach((index, k) => { next[index] = retry.translations[k]; });

@@ -72,6 +72,7 @@ describe("service worker wrong-language handling", () => {
     const res = await send(h, ["Type", "Notifications"]);
     assert.deepEqual(res.translations, ["種類", "通知"]);
     assert.deepEqual(calls, [2, 1]);
+    assert.deepEqual(h.partials.map(p => [p.index, p.text]), [[1, "通知"]], "正常な訳は送り直しの前に先に届ける");
     assert.doesNotMatch(systems[0], /IMPORTANT/, "通常の指示文は変えない");
     assert.match(systems[1], /IMPORTANT: Write every translation in Japanese only/, "送り直しだけ言語を念押しする");
     const again = await send(h, ["Type", "Notifications"]);
