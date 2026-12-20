@@ -57,7 +57,7 @@
   // 画像ボタンの 1 文字ラベル (訳 / 原 の相当)。言語ごとに _locales で定める
   const markTranslate = () => tr("imgMarkTranslate", "Tr");
   const markRevert = () => tr("imgMarkRevert", "Or");
-  const MAX_IMAGE_PIXELS = (globalThis.RuntimeLimits && RuntimeLimits.MAX_IMAGE_PIXELS) || 25000000;
+  const MAX_IMAGE_PIXELS = RuntimeLimits.MAX_IMAGE_PIXELS;
 
   function eligible(el) {
     if (!el || el.tagName !== "IMG") return false;
@@ -340,7 +340,7 @@
 
   // 選択中プロバイダの画像翻訳対応可否 (imageCapable) を CONTENT_FLAGS から読む。非対応なら「訳」ボタンを出さない。
   // popup でプロバイダを切り替えたら storage.onChanged で即追従する (開いているページもリロード不要)。
-  const CFLAGS_KEY = (globalThis.StorageKeys && globalThis.StorageKeys.CONTENT_FLAGS) || "contentFlags";
+  const CFLAGS_KEY = StorageKeys.CONTENT_FLAGS;
   function applyFlags(f) {
     if (f && typeof f.imageCapable === "boolean") imageCapable = f.imageCapable;
     if (f && typeof f.showImageButton === "boolean") showImageButton = f.showImageButton;
@@ -443,11 +443,11 @@
       if (isStaleImg({ myRun, url, requestId }, img)) { inflightImgs.delete(img); if (ownsBtn()) setBtnMode(img); return; }
       chrome.runtime.sendMessage({ action: A.TRANSLATE_IMAGE, imageUrl: url, imageWidth: width, imageHeight: height }, (res) => {
         inflightImgs.delete(img);
-        if (chrome.runtime.lastError) { if (ownsBtn()) btn.textContent = markTranslate(); return; }
+        if (chrome.runtime.lastError) { if (ownsBtn()) setBtnMode(img); return; }
         if (!contextAlive()) { shutdown(); return; } // 応答到着時に失効していたら DOM を触らず停止
         // 復元後の遅延応答 / 削除済み画像は描かない。さらに送信中に src が差し替わった (カルーセル/レスポンシブ/
         // lazy placeholder) 場合は、古い url の OCR を別画像に重ねないよう描画をスキップする (ボタンは戻して再実行可能に)。
-        if (isStaleImg({ myRun, url, requestId }, img)) { if (ownsBtn()) btn.textContent = markTranslate(); return; }
+        if (isStaleImg({ myRun, url, requestId }, img)) { if (ownsBtn()) setBtnMode(img); return; }
         // 切り分けログ (localStorage __rt_debug=1 のときだけ): vision が読んだ原文(orig)と訳文(trans)を出す。
         // orig が既に崩れていれば vision の読み取り段、orig 正常で trans 崩れなら翻訳段、と一目で確定できる。
         if (res && res.ok && Array.isArray(res.blocks)) {
@@ -477,7 +477,7 @@
               if (wrap) wrap.__rtPartial = !!res.partial;
               if (ownsBtn()) setBtnMode(img);
             }) // 翻訳済み → ボタンを「原」に切替
-            .catch(() => { if (ownsBtn()) btn.textContent = markTranslate(); });   // 画像が消えていた等で描画失敗 → 無視
+            .catch(() => { if (ownsBtn()) setBtnMode(img); });   // 画像が消えていた等で描画失敗 → 無視
         } else if (ownsBtn()) {
           // 「×」表示。完全な応答の空結果は文字無し/全ロゴ(正常)。打ち切り・不正応答は失敗。
           // 失敗時は理由を title(ホバーで表示)に載せ、原因不明の無言失敗を防ぐ(ページ翻訳の errorText 相当)。

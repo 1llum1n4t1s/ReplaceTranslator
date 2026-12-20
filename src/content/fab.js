@@ -21,11 +21,11 @@
   if (/^(video|audio)\//.test(document.contentType || "")) return;
 
   const A = globalThis.Actions;
-  const POS_KEY = (globalThis.StorageKeys && globalThis.StorageKeys.FAB_POSITION) || "fabPosition";
-  // content には API キーを入れない: 全体 settings ではなく非機密フラグ (CONTENT_FLAGS) だけ読む
-  const CFLAGS_KEY = (globalThis.StorageKeys && globalThis.StorageKeys.CONTENT_FLAGS) || "contentFlags";
-  const AUTO_ROUTE_POLL_MS = 250; // pushState/replaceState はイベントを発火しないため、自動翻訳ON中だけ軽量に URL を監視
   if (!A) return;
+  const POS_KEY = StorageKeys.FAB_POSITION;
+  // content には API キーを入れない: 全体 settings ではなく非機密フラグ (CONTENT_FLAGS) だけ読む
+  const CFLAGS_KEY = StorageKeys.CONTENT_FLAGS;
+  const AUTO_ROUTE_POLL_MS = 250; // pushState/replaceState はイベントを発火しないため、自動翻訳ON中だけ軽量に URL を監視
 
   // 拡張 context 失効時 (Extension context invalidated) は静かに無視する送信ラッパ
   function send(msg) {

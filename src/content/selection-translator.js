@@ -21,8 +21,8 @@
   if (/^(video|audio)\//.test(document.contentType || "")) return; // メディア直開きは翻訳対象テキスト無し
 
   const A = globalThis.Actions;
-  const CFLAGS_KEY = (globalThis.StorageKeys && globalThis.StorageKeys.CONTENT_FLAGS) || "contentFlags";
   if (!A) return;
+  const CFLAGS_KEY = StorageKeys.CONTENT_FLAGS;
 
   // 選択テキストの最大長。Ctrl+A でページ全文を選択したまま起動すると巨大な 1 リクエストになり、
   // LLM は context/output 上限で失敗・MyMemory は too_long と、いずれも課金と待ち時間だけ消えるため

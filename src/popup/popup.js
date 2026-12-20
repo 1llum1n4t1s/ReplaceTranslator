@@ -1003,6 +1003,55 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     rememberPopup();
     renderProviderList();
   }
+  // ---- 発音 (Web Speech API speechSynthesis。Chrome/Firefox 両対応・権限追加不要) ----
+  // クイック翻訳の入力欄・訳文欄の読み上げボタンを結線し、停止関数を返す (クリア時に呼ぶ)。
+  // 再生状態はここで閉じ、ボタンの有効・無効は updateButtons が `.speaking` クラスを DOM から読んで決める。
+  function setupQuickSpeech(inEl, outEl, updateButtons) {
+    const speakInBtn = $("qt-speak-in"), speakOutBtn = $("qt-speak-out");
+    let speakingBtn = null;   // 再生中ボタン (同じボタン再クリックで停止)
+    let speakGeneration = 0;  // 停止/新規再生のたびに進める世代。auto 言語推定の await 中に停止された古い処理が発話を始めるのを防ぐ
+    // speechSynthesis は BCP47 を期待する。設定の言語コードのうち地域が要る中国語だけ写像する
+    const bcp47 = (code) => (code === "zh-Hans" ? "zh-CN" : code === "zh-Hant" ? "zh-TW" : code);
+    function stopSpeak() {
+      speakGeneration++;
+      try { window.speechSynthesis.cancel(); } catch (_e) { /* noop */ }
+      if (speakingBtn) speakingBtn.classList.remove("speaking");
+      speakingBtn = null;
+      updateButtons();
+    }
+    async function speak(btn, text, langCode) {
+      if (!("speechSynthesis" in window) || !text) return;
+      if (speakingBtn === btn) { stopSpeak(); return; }
+      stopSpeak();
+      const myGeneration = speakGeneration;
+      // 言語推定の await 前に「再生中」を確定させる (推定中の再クリック/クリアでも停止対象になる)
+      speakingBtn = btn;
+      btn.classList.add("speaking");
+      let lang = langCode;
+      if (!lang || lang === "auto") {
+        // 翻訳元 auto は実テキストから言語を推定 (translator.js の detectPageLang と同じ CLD)
+        try {
+          const d = await new Promise((resolve) => chrome.i18n.detectLanguage(text, resolve));
+          const top = d && d.languages && d.languages[0];
+          lang = top && top.language;
+        } catch (_e) { /* 推定失敗はエンジン既定音声に任せる */ }
+      }
+      if (myGeneration !== speakGeneration || speakingBtn !== btn) return; // 推定待ちの間に停止/別再生が始まった → 発話しない
+      const u = new SpeechSynthesisUtterance(text);
+      if (lang && lang !== "auto") u.lang = bcp47(Lang.normalizeCode(lang) || lang);
+      u.onend = u.onerror = () => {
+        if (myGeneration === speakGeneration && speakingBtn === btn) { btn.classList.remove("speaking"); speakingBtn = null; updateButtons(); }
+      };
+      window.speechSynthesis.speak(u);
+    }
+    if (speakInBtn) speakInBtn.addEventListener("click", () => speak(speakInBtn, inEl.value.trim(), state.settings && state.settings.quickSourceLang));
+    if (speakOutBtn) speakOutBtn.addEventListener("click", () => {
+      if (outEl.classList.contains("err")) return; // エラーメッセージは読み上げない
+      speak(speakOutBtn, (outEl.textContent || "").trim(), state.settings && state.settings.quickTargetLang);
+    });
+    return stopSpeak;
+  }
+
   function setupQuickTranslate() {
     const qt = $("qt"), inEl = $("qt-in"), outEl = $("qt-out");
     const countEl = $("qt-count"), copyBtn = $("qt-copy"), clearBtn = $("qt-clear"), undoBtn = $("qt-undo");
@@ -1143,49 +1192,7 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     inEl.addEventListener("keydown", (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key === "Enter") { e.preventDefault(); window.clearTimeout(timer); run(); }
     });
-    // ---- 発音 (Web Speech API speechSynthesis。Chrome/Firefox 両対応・権限追加不要) ----
-    const speakInBtn = $("qt-speak-in"), speakOutBtn = $("qt-speak-out");
-    let speakingBtn = null;   // 再生中ボタン (同じボタン再クリックで停止)
-    let speakGeneration = 0;  // 停止/新規再生のたびに進める世代。auto 言語推定の await 中に停止された古い処理が発話を始めるのを防ぐ
-    // speechSynthesis は BCP47 を期待する。設定の言語コードのうち地域が要る中国語だけ写像する
-    const bcp47 = (code) => (code === "zh-Hans" ? "zh-CN" : code === "zh-Hant" ? "zh-TW" : code);
-    function stopSpeak() {
-      speakGeneration++;
-      try { window.speechSynthesis.cancel(); } catch (_e) { /* noop */ }
-      if (speakingBtn) speakingBtn.classList.remove("speaking");
-      speakingBtn = null;
-      updateButtons();
-    }
-    async function speak(btn, text, langCode) {
-      if (!("speechSynthesis" in window) || !text) return;
-      if (speakingBtn === btn) { stopSpeak(); return; }
-      stopSpeak();
-      const myGeneration = speakGeneration;
-      // 言語推定の await 前に「再生中」を確定させる (推定中の再クリック/クリアでも停止対象になる)
-      speakingBtn = btn;
-      btn.classList.add("speaking");
-      let lang = langCode;
-      if (!lang || lang === "auto") {
-        // 翻訳元 auto は実テキストから言語を推定 (translator.js の detectPageLang と同じ CLD)
-        try {
-          const d = await new Promise((resolve) => chrome.i18n.detectLanguage(text, resolve));
-          const top = d && d.languages && d.languages[0];
-          lang = top && top.language;
-        } catch (_e) { /* 推定失敗はエンジン既定音声に任せる */ }
-      }
-      if (myGeneration !== speakGeneration || speakingBtn !== btn) return; // 推定待ちの間に停止/別再生が始まった → 発話しない
-      const u = new SpeechSynthesisUtterance(text);
-      if (lang && lang !== "auto") u.lang = bcp47(Lang.normalizeCode(lang) || lang);
-      u.onend = u.onerror = () => {
-        if (myGeneration === speakGeneration && speakingBtn === btn) { btn.classList.remove("speaking"); speakingBtn = null; updateButtons(); }
-      };
-      window.speechSynthesis.speak(u);
-    }
-    if (speakInBtn) speakInBtn.addEventListener("click", () => speak(speakInBtn, inEl.value.trim(), state.settings && state.settings.quickSourceLang));
-    if (speakOutBtn) speakOutBtn.addEventListener("click", () => {
-      if (outEl.classList.contains("err")) return; // エラーメッセージは読み上げない
-      speak(speakOutBtn, (outEl.textContent || "").trim(), state.settings && state.settings.quickTargetLang);
-    });
+    const stopSpeak = setupQuickSpeech(inEl, outEl, updateButtons);
 
     clearBtn.addEventListener("click", () => {
       if (!inEl.value) return;
@@ -1430,11 +1437,15 @@ Localizer.applyDocumentLang(); // <html lang> を同期で合わせる (module s
     });
     $("auto-translate-blacklist").addEventListener("blur", saveBlacklist);
     $("blacklist-add-current").addEventListener("click", addCurrentSiteToBlacklist);
-    // ショートカット変更: ブラウザのコマンド設定ページを開く (Chrome=extensions/shortcuts / Firefox=about:addons)
+    // ショートカット変更: ブラウザのコマンド設定ページを開く。Firefox 137+ は commands.openShortcutSettings (privileged な
+    // about:addons は tabs.create で開けない)。無い環境 (Chrome/Edge) は chrome://extensions/shortcuts を tabs.create で開く。
     $("sel-shortcut").addEventListener("click", () => {
-      const ff = typeof navigator !== "undefined" && /firefox/i.test(navigator.userAgent || "");
-      const url = ff ? "about:addons" : "chrome://extensions/shortcuts";
-      try { chrome.tabs.create({ url }); } catch (_e) { /* noop */ }
+      try {
+        const opened = typeof chrome.commands?.openShortcutSettings === "function"
+          ? chrome.commands.openShortcutSettings()
+          : chrome.tabs.create({ url: "chrome://extensions/shortcuts" });
+        if (opened && typeof opened.catch === "function") opened.catch(() => { /* noop */ });
+      } catch (_e) { /* noop */ }
     });
 
     // モデル更新ボタン: 明示的にこのときだけ最新モデルを取得する

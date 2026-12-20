@@ -30,7 +30,7 @@
 
   // 診断ログ (既定無音)。ページ console で localStorage.setItem("__rt_debug","1") を立てたときだけ出す。
   // content script は同一オリジンの localStorage を page と共有するので、page 側で立てれば次回注入時から出る。
-  const RT_BUILD = "2026-06-19-diag";
+  const RT_BUILD = scriptOwner.version; // manifest の版 (debug ログの識別用)
   // フラグは起動時に 1 回だけ読み、以後は in-memory 参照(高頻度 ingest で毎回 localStorage を叩かない)。
   // 別タブでの変更は storage イベントで追従(同一タブは再注入/リロード時に読み直す)。
   let rtDebug = false;
@@ -1797,7 +1797,7 @@
 
   // autoTranslate は popup から全タブへ CONTENT_FLAGS として同期される。page session の翻訳設定は固定したまま、
   // SPA 遷移時に「自動としてSWへ再評価するか / 手動runを継続するか」だけを最新フラグへ追従させる。
-  const contentFlagsKey = (globalThis.StorageKeys && globalThis.StorageKeys.CONTENT_FLAGS) || "contentFlags";
+  const contentFlagsKey = StorageKeys.CONTENT_FLAGS;
   chrome.storage.onChanged.addListener((changes, area) => {
     if (area !== "local" || !changes[contentFlagsKey]) return;
     const flags = changes[contentFlagsKey].newValue;
