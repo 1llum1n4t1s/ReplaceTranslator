@@ -677,6 +677,7 @@ if (typeof importScripts === "function") {
       reasoningEffort: reasoningEffortFor(settings, providerId, model),
       translationStyle: settings.translationStyle, customPrompt: settings.customPrompt,
       rewriteMode: settings.rewriteMode === true, rewriteStyle: settings.rewriteStyle,
+      strictLanguage: settings.strictLanguage === true,
     };
     // 従来どおり通常経路では stream キー自体を付けない (buildRequest は truthy 判定だが、要求オプションの形も保つ)。
     if (stream) options.stream = true;
@@ -1763,6 +1764,8 @@ if (typeof importScripts === "function") {
     let res = null;
     if (batchId != null && ProviderApi.supportsStream(settings.provider)) {
       res = await translateBatchStream(settings, texts, contexts, signal, (index, text) => {
+        // 翻訳先以外の言語の訳は途中適用しない (確定後に translateWithCache が再試行・原文維持する)。
+        if (TranslationBatch.isWrongLanguage(settings.targetLang, texts[index], text)) return;
         const originalIndex = Array.isArray(indexMap) && Number.isInteger(indexMap[index]) ? indexMap[index] : index;
         sendTranslationPartial(tabId, frameId, batchId, originalIndex, text);
       });
@@ -1793,7 +1796,8 @@ if (typeof importScripts === "function") {
     for (let i = 0; i < texts.length; i++) {
       const key = TranslationBatch.cacheKey(scope, settings, ProviderApi.promptVersion, texts[i], contexts[i]);
       const cached = getCachedTranslation(key);
-      if (cached === undefined) {
+      // 翻訳先以外の言語で保存された訳 (過去に LLM が取り違えて残ったもの) は命中扱いにせず、取り直して上書きする。
+      if (cached === undefined || TranslationBatch.isWrongLanguage(settings.targetLang, texts[i], cached)) {
         missTexts.push(texts[i]);
         missContexts.push(contexts[i]);
         missIndices.push(i);
@@ -1815,13 +1819,40 @@ if (typeof importScripts === "function") {
         cacheHitIndices,
       };
     }
-    const res = await withProviderSlot(settings, signal, () =>
+    let res = await withProviderSlot(settings, signal, () =>
       translateWithHeal(settings, missTexts, missContexts, signal, batchId, tabId, frameId, quick, missIndices)
     );
+    // 翻訳先以外の言語 (中国語など) で返った訳は、該当要素だけを 1 回送り直す。それでも直らなければ原文のまま残し、
+    // キャッシュにも入れない (誤訳を適用・保存して以後も使い回すより、未訳のほうが後で訳し直せる)。
+    const unhealed = new Set();
+    if (res && res.ok && Array.isArray(res.translations) && res.translations.length === missTexts.length) {
+      const bad = TranslationBatch.wrongLanguageIndices(settings.targetLang, missTexts, res.translations);
+      if (bad.length) {
+        const retry = await withProviderSlot(settings, signal, () =>
+          translateWithHeal({ ...settings, strictLanguage: true }, bad.map((i) => missTexts[i]), bad.map((i) => missContexts[i]), signal, null, tabId, frameId, true)
+        );
+        const next = res.translations.slice();
+        if (retry && retry.ok && Array.isArray(retry.translations) && retry.translations.length === bad.length) {
+          bad.forEach((index, k) => { next[index] = retry.translations[k]; });
+        }
+        for (const index of bad) {
+          if (TranslationBatch.isWrongLanguage(settings.targetLang, missTexts[index], next[index])) {
+            next[index] = missTexts[index];
+            unhealed.add(index);
+          }
+        }
+        const usage = res.usage && retry && retry.usage
+          ? { input: (res.usage.input || 0) + (retry.usage.input || 0), output: (res.usage.output || 0) + (retry.usage.output || 0) }
+          : res.usage;
+        res = Object.assign({}, res, { translations: next, ...(usage ? { usage } : {}) });
+      }
+    }
     if (res && Array.isArray(res.translations) && res.translations.length === missTexts.length) {
       for (let i = 0; i < missTexts.length; i++) translations[missIndices[i]] = res.translations[i];
       if (res.ok) {
-        for (let i = 0; i < missTexts.length; i++) putCachedTranslation(missKeys[i], res.translations[i]);
+        for (let i = 0; i < missTexts.length; i++) {
+          if (!unhealed.has(i)) putCachedTranslation(missKeys[i], res.translations[i]);
+        }
       }
       return Object.assign({}, res, {
         translations,

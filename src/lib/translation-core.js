@@ -13,6 +13,8 @@
     shouldRetry: shouldRetryTranslation,
     isOversize: isOversizeTranslation,
     cacheKey: translationCacheKey,
+    isWrongLanguage: isWrongLanguageTranslation,
+    wrongLanguageIndices,
     normalizeCacheRecords: normalizeTranslationCacheRecords,
     attemptedTextCount,
     // 下の 2 つは content (translator.js) と popup (popup.js) の分岐を純関数へ寄せたもの。
@@ -623,6 +625,31 @@
       message.includes("maximum context") || message.includes("too large") ||
       message.includes("too long") ||
       message.includes("reduce the length");
+  }
+
+  // 日本語にはない簡体字 (日本の新字体と字形が違うものだけ)。かなを含まない漢字列にこれがあれば中国語と判定する。
+  // 「当・会・号・与・没・区」など日本語でも同じ字形のものは入れない。
+  const SIMPLIFIED_ONLY = new Set(Array.from(
+    "这个们为应该说时对还过进动让给话请选项库创录读执击确认规则获载总结况显优码构测试证误责权协议灵连续标签发层终样验块节货较赞钮键单户间关开见问题顺设计检统视频务态组语页类惯变业边实现经长门东车电从种无"));
+  const SCRIPTS_OTHER_THAN_JA = [/\p{sc=Hangul}/u, /\p{sc=Cyrillic}/u, /\p{sc=Arabic}/u, /\p{sc=Thai}/u, /\p{sc=Devanagari}/u];
+
+  // LLM が翻訳先 (日本語) 以外の言語で返した訳か。Haiku 等が原文の隣の文や context につられて中国語などで
+  // 返すことがあり、そのまま適用・キャッシュすると 30 日残るため、呼び出し側で再試行・原文維持・キャッシュ除外に使う。
+  // 判定は日本語だけ。原文と同じ値 (訳せなかった/固有名詞) と、かなを含む訳は対象外 (迷うものは false)。
+  function isWrongLanguageTranslation(targetLang, source, translation) {
+    if (targetLang !== "ja" || typeof translation !== "string" || !translation || translation === source) return false;
+    const src = String(source || "");
+    if (SCRIPTS_OTHER_THAN_JA.some((re) => re.test(translation) && !re.test(src))) return true;
+    if (/[\p{sc=Hiragana}\p{sc=Katakana}]/u.test(translation)) return false;
+    return Array.from(translation).some((ch) => SIMPLIFIED_ONLY.has(ch));
+  }
+
+  function wrongLanguageIndices(targetLang, sources, translations) {
+    const out = [];
+    for (let i = 0; i < translations.length; i++) {
+      if (isWrongLanguageTranslation(targetLang, sources[i], translations[i])) out.push(i);
+    }
+    return out;
   }
 
   function translationCacheKey(scope, settings, promptVersion, text, context) {

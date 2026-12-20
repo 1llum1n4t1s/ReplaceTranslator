@@ -80,6 +80,10 @@
       `4. Do not add explanations, notes, or any extra fields.`,
       `5. Keep each translation natural and concise.`,
       translationPreferences(preferences, targetLang),
+      // 別言語 (中国語など) で返った要素の送り直し専用。通常の指示文は変えない (キャッシュ版と既存の文面を維持する)。
+      preferences && preferences.strictLanguage === true
+        ? `IMPORTANT: Write every translation in ${targetName} only. Never answer in Chinese or any other language, even for short labels or when a neighbouring text is in another language.`
+        : "",
     ];
     return lines.filter(Boolean).join("\n");
   }
