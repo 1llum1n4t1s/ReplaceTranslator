@@ -1377,8 +1377,15 @@ if (typeof importScripts === "function") {
 
   function imageDimensionsTooLarge(width, height) {
     const w = Number(width), h = Number(height);
-    const max = (globalThis.RuntimeLimits && RuntimeLimits.MAX_IMAGE_PIXELS) || 25000000;
-    return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 && w * h > max;
+    return Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0 && w * h > RuntimeLimits.MAX_IMAGE_PIXELS;
+  }
+
+  // 進行中の APPLY_SETTINGS 保存・起動時の同期取り込みを待ってから設定を読む。
+  // popup の pendingSave を待てない経路 (自動翻訳・FAB・右クリック・content 由来の quick/画像翻訳) が、設定変更直後に
+  // 旧 provider・旧キー・旧言語で走り出すのを防ぐ。settingsWriteChain は保存のたびに付け替わるため、呼び出しごとに参照する。
+  async function settingsAfterPendingSaves() {
+    await settingsWriteChain;
+    return getSettingsCached();
   }
 
   // ---- ページ翻訳/復元の指示 ----
@@ -1401,8 +1408,7 @@ if (typeof importScripts === "function") {
     // ブラックリストは自動翻訳だけの gate。popup/FAB/右クリックの明示操作(manual=true)は常に通す。
     // 世代採番・既存翻訳のabortより先に判定し、対象外ページを開いただけで手動翻訳を中断しない。
     if (!manual) {
-      await settingsWriteChain;
-      const settings = await getSettingsCached();
+      const settings = await settingsAfterPendingSaves();
       // CONTENT_FLAGS の更新と URL 監視tickが競合しても、OFF 後に新しい自動翻訳を開始しない。
       if (!settings.autoTranslate) return { ok: true, autoTranslateDisabled: true };
       let tabUrl = "";
@@ -1489,14 +1495,12 @@ if (typeof importScripts === "function") {
   function lastErrorStorageKey(tabId) { return LAST_ERROR_STORAGE_PREFIX + String(tabId); }
   async function persistLastError(tabId, detail) {
     try {
-      if (chrome.storage.session) {
-        await chrome.storage.session.set({ [lastErrorStorageKey(tabId)]: { detail, ts: Date.now() } });
-      }
-    } catch (_e) { /* session storage 非対応環境ではメモリ表示だけ継続 */ }
+      await chrome.storage.session.set({ [lastErrorStorageKey(tabId)]: { detail, ts: Date.now() } });
+    } catch (_e) { /* 保存に失敗 (quota 等) してもメモリ表示だけ継続 */ }
   }
   async function clearPersistedLastError(tabId) {
     try {
-      if (chrome.storage.session) await chrome.storage.session.remove(lastErrorStorageKey(tabId));
+      await chrome.storage.session.remove(lastErrorStorageKey(tabId));
     } catch (_e) { /* noop */ }
   }
   async function getLastError(tabId) {
@@ -1506,7 +1510,6 @@ if (typeof importScripts === "function") {
     if (inMem && now - inMem.ts < LAST_ERROR_TTL_MS) return inMem.detail;
     if (inMem) lastErrorByTab.delete(tabId);
     try {
-      if (!chrome.storage.session) return null;
       const data = await chrome.storage.session.get(lastErrorStorageKey(tabId));
       const saved = data && data[lastErrorStorageKey(tabId)];
       if (saved && now - saved.ts < LAST_ERROR_TTL_MS) {
@@ -1728,22 +1731,24 @@ if (typeof importScripts === "function") {
   // ① キャッシュ済みの「死亡モデル→現行」があれば最初の呼び出し前に先回りで差し替える(以後のバッチ/行で無駄な 404 を出さない)。
   // ② 実際に 404 を食らったら resolveFallbackModel→persistModelSwitch(dead ガード付き)→同入力を 1 回再試行する。
   // TRANSLATE_BATCH(ページ/クイック)から呼び、廃止モデルの自己修復を共通化する。
-  async function translateWithHeal(settings, texts, contexts, signal, batchId, tabId, frameId, quick, indexMap) {
-    if (settings.provider !== "mymemory") {
+  // delivery は makeDelivery が作る配送情報 (stream の途中適用先 send と学習可否 tune)。
+  async function translateWithHeal(settings, texts, contexts, signal, delivery) {
+    const hasModels = Providers.get(settings.provider)?.batch !== false; // NMT (MyMemory 等) はモデル概念が無い
+    if (hasModels) {
       const cur = (settings.models && settings.models[settings.provider]) || "";
       const cached = modelFallback.get(settings.provider + ":" + cur);
       if (cached && cached !== cur) {
         settings = Object.assign({}, settings, { models: Object.assign({}, settings.models, { [settings.provider]: cached }) });
       }
     }
-    let res = await translateWith(settings, texts, contexts, signal, batchId, tabId, frameId, quick, indexMap);
-    if (isModelGone(res) && settings.provider !== "mymemory") {
+    let res = await translateWith(settings, texts, contexts, signal, delivery);
+    if (isModelGone(res) && hasModels) {
       const dead = (settings.models && settings.models[settings.provider]) || "";
       const good = await resolveFallbackModel(settings.provider, dead);
       if (good && good !== dead) {
         await persistModelSwitch(settings.provider, good, dead); // 保存 → 以後のバッチ/popup 表示も現行に揃う
         settings = Object.assign({}, settings, { models: Object.assign({}, settings.models, { [settings.provider]: good }) });
-        res = await translateWith(settings, texts, contexts, signal, batchId, tabId, frameId, quick, indexMap);
+        res = await translateWith(settings, texts, contexts, signal, delivery);
       }
     }
     return res;
@@ -1759,26 +1764,78 @@ if (typeof importScripts === "function") {
     } catch (_e) { return Promise.resolve(); }
   }
 
+  // 1 回の翻訳が content へ途中結果を届ける・学習するための配送情報。
+  // - send(index, text): index を indexMap で元バッチの位置へ写して TRANSLATE_PARTIAL を送り、配送の Promise を返す。
+  //   batchId が無いとき (quick など) は null で、stream も先行配送もしない。
+  // - tune: false なら BatchTuner を汚さない (quick は単発のため学習しない)。
+  function makeDelivery({ tabId, frameId, batchId, quick, indexMap }) {
+    const send = batchId == null ? null : (index, text) => {
+      const originalIndex = Array.isArray(indexMap) && Number.isInteger(indexMap[index]) ? indexMap[index] : index;
+      return sendTranslationPartial(tabId, frameId, batchId, originalIndex, text);
+    };
+    return { send, tune: !quick };
+  }
+  // 言語の送り直し用。content へは途中適用せず、学習もしない。
+  const RETRY_DELIVERY = Object.freeze({ send: null, tune: false });
+
   // stream(OpenAI 互換のみ) → 非stream の順で 1 バッチ翻訳する (404 フォールバックで 2 回呼べるよう関数化)。
-  async function translateWith(settings, texts, contexts, signal, batchId, tabId, frameId, quick, indexMap) {
+  async function translateWith(settings, texts, contexts, signal, delivery) {
     let res = null;
-    if (batchId != null && ProviderApi.supportsStream(settings.provider)) {
+    if (delivery.send && ProviderApi.supportsStream(settings.provider)) {
       res = await translateBatchStream(settings, texts, contexts, signal, (index, text) => {
-        // 翻訳先以外の言語の訳は途中適用しない (確定後に translateWithCache が再試行・原文維持する)。
+        // 翻訳先以外の言語の訳は途中適用しない (確定後に healWrongLanguage が再試行・原文維持する)。
         if (TranslationBatch.isWrongLanguage(settings.targetLang, texts[index], text)) return;
-        const originalIndex = Array.isArray(indexMap) && Number.isInteger(indexMap[index]) ? indexMap[index] : index;
-        sendTranslationPartial(tabId, frameId, batchId, originalIndex, text);
+        delivery.send(index, text);
       });
     }
-    if (!res) res = await translateBatch(settings, texts, contexts, signal, { tune: !quick }); // stream 非対応レスポンスだけ非streamへ
+    if (!res) res = await translateBatch(settings, texts, contexts, signal, { tune: delivery.tune }); // stream 非対応レスポンスだけ非streamへ
     return res;
+  }
+
+  // 翻訳先以外の言語 (中国語など) で返った訳は、該当要素だけを 1 回送り直す。それでも直らなければ原文のまま残す。
+  // 戻り値の unhealed は直らなかった要素の位置で、キャッシュ経路はこれを保存しない
+  // (誤訳を適用・保存して以後も使い回すより、未訳のほうが後で訳し直せる)。キャッシュ有無によらず全経路が通る。
+  async function healWrongLanguage(settings, texts, contexts, signal, res, delivery) {
+    const unhealed = new Set();
+    if (!(res && res.ok && Array.isArray(res.translations) && res.translations.length === texts.length)) return { res, unhealed };
+    const bad = TranslationBatch.wrongLanguageIndices(settings.targetLang, texts, res.translations);
+    if (!bad.length) return { res, unhealed };
+    // 正常な訳は送り直しを待たずに先に適用させる (待たされるのを誤言語の要素だけにする)。
+    const badSet = new Set(bad);
+    const earlyDeliveries = [];
+    if (delivery.send) {
+      for (let i = 0; i < texts.length; i++) {
+        if (!badSet.has(i)) earlyDeliveries.push(delivery.send(i, res.translations[i]));
+      }
+    }
+    const retry = await withProviderSlot(settings, signal, () =>
+      translateWithHeal({ ...settings, strictLanguage: true }, bad.map((i) => texts[i]), bad.map((i) => contexts[i]), signal, RETRY_DELIVERY)
+    );
+    await Promise.all(earlyDeliveries); // 最終応答 (sendResponse) より先に content へ届いた状態にする
+    const next = res.translations.slice();
+    if (retry && retry.ok && Array.isArray(retry.translations) && retry.translations.length === bad.length) {
+      bad.forEach((index, k) => { next[index] = retry.translations[k]; });
+    }
+    for (const index of bad) {
+      if (TranslationBatch.isWrongLanguage(settings.targetLang, texts[index], next[index])) {
+        next[index] = texts[index];
+        unhealed.add(index);
+      }
+    }
+    const usage = res.usage && retry && retry.usage
+      ? { input: (res.usage.input || 0) + (retry.usage.input || 0), output: (res.usage.output || 0) + (retry.usage.output || 0) }
+      : res.usage;
+    return { res: Object.assign({}, res, { translations: next, ...(usage ? { usage } : {}) }), unhealed };
   }
 
   async function translateWithCache(settings, texts, contexts, signal, batchId, tabId, frameId, quick, scope) {
     if (!scope || batchId == null) {
-      return withProviderSlot(settings, signal, () =>
-        translateWithHeal(settings, texts, contexts, signal, batchId, tabId, frameId, quick)
+      // キャッシュ対象外 (quick・シークレット・http(s) 以外・batchId 無し) でも誤言語の送り直しは通す。保存はしない。
+      const delivery = makeDelivery({ tabId, frameId, batchId, quick });
+      const res = await withProviderSlot(settings, signal, () =>
+        translateWithHeal(settings, texts, contexts, signal, delivery)
       );
+      return (await healWrongLanguage(settings, texts, contexts, signal, res, delivery)).res;
     }
     // 起動直後で永続キャッシュの同意がまだ確定していなければ、設定を 1 回だけ読んで確定させる
     // (getSettingsCached はモデル一覧等も待つため、翻訳のホットパスでは storage 読込だけにする)。
@@ -1819,41 +1876,13 @@ if (typeof importScripts === "function") {
         cacheHitIndices,
       };
     }
-    let res = await withProviderSlot(settings, signal, () =>
-      translateWithHeal(settings, missTexts, missContexts, signal, batchId, tabId, frameId, quick, missIndices)
+    // miss の位置 (missIndices) を元バッチの位置へ写して配送する。
+    const delivery = makeDelivery({ tabId, frameId, batchId, quick, indexMap: missIndices });
+    const first = await withProviderSlot(settings, signal, () =>
+      translateWithHeal(settings, missTexts, missContexts, signal, delivery)
     );
-    // 翻訳先以外の言語 (中国語など) で返った訳は、該当要素だけを 1 回送り直す。それでも直らなければ原文のまま残し、
-    // キャッシュにも入れない (誤訳を適用・保存して以後も使い回すより、未訳のほうが後で訳し直せる)。
-    const unhealed = new Set();
-    if (res && res.ok && Array.isArray(res.translations) && res.translations.length === missTexts.length) {
-      const bad = TranslationBatch.wrongLanguageIndices(settings.targetLang, missTexts, res.translations);
-      if (bad.length) {
-        // 正常な訳は送り直しを待たずに先に適用させる (待たされるのを誤言語の要素だけにする)。
-        const badSet = new Set(bad);
-        const earlyDeliveries = [];
-        for (let i = 0; i < missTexts.length; i++) {
-          if (!badSet.has(i)) earlyDeliveries.push(sendTranslationPartial(tabId, frameId, batchId, missIndices[i], res.translations[i]));
-        }
-        const retry = await withProviderSlot(settings, signal, () =>
-          translateWithHeal({ ...settings, strictLanguage: true }, bad.map((i) => missTexts[i]), bad.map((i) => missContexts[i]), signal, null, tabId, frameId, true)
-        );
-        await Promise.all(earlyDeliveries); // 最終応答 (sendResponse) より先に content へ届いた状態にする
-        const next = res.translations.slice();
-        if (retry && retry.ok && Array.isArray(retry.translations) && retry.translations.length === bad.length) {
-          bad.forEach((index, k) => { next[index] = retry.translations[k]; });
-        }
-        for (const index of bad) {
-          if (TranslationBatch.isWrongLanguage(settings.targetLang, missTexts[index], next[index])) {
-            next[index] = missTexts[index];
-            unhealed.add(index);
-          }
-        }
-        const usage = res.usage && retry && retry.usage
-          ? { input: (res.usage.input || 0) + (retry.usage.input || 0), output: (res.usage.output || 0) + (retry.usage.output || 0) }
-          : res.usage;
-        res = Object.assign({}, res, { translations: next, ...(usage ? { usage } : {}) });
-      }
-    }
+    // 誤言語の訳は送り直す。直らなかった要素 (unhealed) は原文のまま返し、キャッシュにも入れない。
+    const { res, unhealed } = await healWrongLanguage(settings, missTexts, missContexts, signal, first, delivery);
     if (res && Array.isArray(res.translations) && res.translations.length === missTexts.length) {
       for (let i = 0; i < missTexts.length; i++) translations[missIndices[i]] = res.translations[i];
       if (res.ok) {
@@ -1893,8 +1922,7 @@ if (typeof importScripts === "function") {
       // quick (選択テキスト翻訳 / ホットキー) はページから直接来る = popup の pendingSave を待てないため、
       // 進行中の APPLY_SETTINGS 保存を待ってから設定を読む。provider/target を変えた直後の 1 回目が
       // 旧 provider・旧キー・旧言語で実行されるのを防ぐ (TRANSLATE_IMAGE と同じ理由)。
-      await settingsWriteChain;
-      settings = resolveSettings(msg.settings, await getSettingsCached()); // quick等は最新設定を使う
+      settings = resolveSettings(msg.settings, await settingsAfterPendingSaves()); // quick等は最新設定を使う
       // 言い換えモードはページ翻訳 (popup/FAB/右クリック/自動) だけに適用する。選択範囲・クイック翻訳は
       // 「訳す」操作なので、保存値が ON でも通常翻訳として送る (プロンプトとキャッシュキーも通常側になる)。
       settings = { ...settings, rewriteMode: false };
@@ -1928,6 +1956,22 @@ if (typeof importScripts === "function") {
           ok: false, error: "exception", message: String((e && e.message) || e),
         };
       }
+    } finally { untrack(); }
+  }
+
+  // TRANSLATE_IMAGE の本体。応答オブジェクトを返す (sendResponse は呼び出し側)。
+  // 翻訳中の例外は aborted へ変換する (TRANSLATE_BATCH は exception)。それ以外の例外は onMessage 側の外側 catch へ伝播させる。
+  async function handleTranslateImage(msg, sender) {
+    if (imageDimensionsTooLarge(msg.imageWidth, msg.imageHeight)) return { ok: false, error: "image_too_large" };
+    const settings = resolveSettings(msg.settings, await settingsAfterPendingSaves());
+    const controller = new AbortController();
+    const untrack = trackController(sender.tab && sender.tab.id, controller, "image");
+    try {
+      return await withProviderSlot(settings, controller.signal, () =>
+        translateImage(settings, msg.imageUrl, controller.signal)
+      );
+    } catch (e) {
+      return (e && e.error) ? e : { ok: false, error: "aborted" };
     } finally { untrack(); }
   }
 
@@ -1965,32 +2009,9 @@ if (typeof importScripts === "function") {
           case Actions.TRANSLATE_BATCH:
             sendResponse(await handleTranslateBatch(msg, sender, extensionBase));
             break;
-          case Actions.TRANSLATE_IMAGE: {
-            if (imageDimensionsTooLarge(msg.imageWidth, msg.imageHeight)) {
-              sendResponse({ ok: false, error: "image_too_large" });
-              break;
-            }
-            // ページから直接来る (popup の pendingSave を待てない) ため、進行中の APPLY_SETTINGS 保存を待ってから
-            // 設定を読む。target/provider を変えて即ホバー翻訳しても、初回が旧 provider/旧言語で実行されるのを防ぐ。
-            await settingsWriteChain;
-            const stored = await getSettingsCached();
-            const settings = resolveSettings(msg.settings, stored);
-            const controller = new AbortController();
-            const imageTabId = sender.tab && sender.tab.id;
-            const untrack = trackController(imageTabId, controller, "image");
-            try {
-              let res;
-              try {
-                res = await withProviderSlot(settings, controller.signal, () =>
-                  translateImage(settings, msg.imageUrl, controller.signal)
-                );
-              } catch (e) {
-                res = (e && e.error) ? e : { ok: false, error: "aborted" };
-              }
-              sendResponse(res);
-            } finally { untrack(); }
+          case Actions.TRANSLATE_IMAGE:
+            sendResponse(await handleTranslateImage(msg, sender));
             break;
-          }
           case Actions.TRANSLATE_PAGE: {
             // content が別 tabId を偽装しても sender.tab.id へ固定。明示 tabId は popup 等の拡張ページだけ受理する。
             const tabId = MessagePolicy.targetTabId(msg, sender, extensionBase);

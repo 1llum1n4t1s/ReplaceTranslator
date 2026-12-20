@@ -36,10 +36,6 @@ describe("TranslationBatch.isWrongLanguage", () => {
     assert.equal(wrong("Type", ""), false);
     assert.equal(wrong("Type", undefined), false);
   });
-
-  it("wrongLanguageIndices returns the positions of wrong translations", () => {
-    assert.deepEqual(TranslationBatch.wrongLanguageIndices("ja", ["a", "b", "c"], ["種類", "类型", "通知"]), [1]);
-  });
 });
 
 describe("service worker wrong-language handling", () => {
@@ -97,5 +93,38 @@ describe("service worker wrong-language handling", () => {
     const res = await send(h, ["Type"]);
     assert.deepEqual(res.translations, ["種類"]);
     assert.equal(res.cacheHits, 0);
+  });
+
+  // キャッシュ対象外の経路 (シークレット・file://・quick) も、誤言語の訳を最終応答へ入れない。
+  describe("routes without a translation cache", () => {
+    const content = { id: "translation-test", url: "https://example.com/page" };
+    const routes = {
+      incognito: { sender: { ...content, tab: { id: 1, incognito: true } }, message: { sessionId: 1, batchId: 1 } },
+      "file URL": { sender: { id: "translation-test", url: "file:///C:/page.html", tab: { id: 1 } }, message: { sessionId: 1, batchId: 1 } },
+      quick: { sender: { ...content, tab: { id: 1 } }, message: { quick: true } },
+      "incognito without batchId": { sender: { ...content, tab: { id: 1, incognito: true } }, message: { sessionId: 1 } },
+    };
+    const sendVia = (h, route, texts) => h.send(
+      { action: "TRANSLATE_BATCH", ...route.message, texts, contexts: texts.map(() => "") }, route.sender);
+
+    for (const [name, route] of Object.entries(routes)) {
+      it(`${name}: retries only the wrong-language elements`, async () => {
+        const { h, calls, systems } = setup([() => ["类型", "通知"], () => ["種類"]]);
+        const res = await sendVia(h, route, ["Type", "Notifications"]);
+        assert.deepEqual(res.translations, ["種類", "通知"]);
+        assert.deepEqual(calls, [2, 1]);
+        assert.match(systems[1], /IMPORTANT: Write every translation in Japanese only/);
+        const early = route.message.batchId == null ? [] : [[1, "通知"]];
+        assert.deepEqual(h.partials.map(p => [p.index, p.text]), early, "正常な訳の先行配送は batchId があるときだけ");
+      });
+
+      it(`${name}: keeps the original text when the retry is still wrong`, async () => {
+        const { h, calls } = setup([() => ["类型"], () => ["类型"]]);
+        const res = await sendVia(h, route, ["Type"]);
+        assert.deepEqual(res.translations, ["Type"]);
+        assert.deepEqual(calls, [1, 1]);
+        assert.deepEqual(h.partials, []);
+      });
+    }
   });
 });

@@ -10,5 +10,5 @@
 - `providers.js` の `buildSystemPrompt` が「すでに target 言語の要素はそのまま、同数同順 JSON で返す」と LLM に指示する。
 - 翻訳元が確定しているとき（ユーザー明示 or ページ言語検出）は「source 言語の要素だけ翻訳し他言語はそのまま」、未確定のときだけ「target 以外を翻訳」。
 - 翻訳先が日本語なら、日本語の文言 (`Lang.isJapanese`) は `enqueue` で除き API へ送らない (言い換えモードは除く)。ページ言語の検出には含めるため `accept()` には入れない。
-- 翻訳先が日本語のとき、LLM が中国語・ハングル等で返した訳は SW の `translateWithCache` が `TranslationBatch.isWrongLanguage` で検出する。該当要素だけを 1 回送り直し（正常な訳は待たせず `TRANSLATE_PARTIAL` で先に届け、最終応答より先に配送を終える。後着すると content が破棄するため）、直らなければ原文のまま残してキャッシュに入れない。過去に L2/L3 へ残った誤訳も命中扱いにせず取り直す。ストリーミングの途中適用でも同じ判定で除く。
+- 翻訳先が日本語のとき、LLM が中国語・ハングル等で返した訳は SW の `healWrongLanguage` が `TranslationBatch.isWrongLanguage` で検出する。`translateWithCache` のキャッシュ経路だけでなく、キャッシュ対象外の経路（シークレットウィンドウ・`file://` など http(s) 以外・quick・`batchId` 無し）も同じ関数を通る。該当要素だけを 1 回送り直し（正常な訳は待たせず `TRANSLATE_PARTIAL` で先に届け、最終応答より先に配送を終える。後着すると content が破棄するため。先行配送は `batchId` があるときだけ）、直らなければ原文のまま残す。キャッシュに入れないのはキャッシュ経路の書込みだけで、非キャッシュ経路は元々書き込まない。過去に L2/L3 へ残った誤訳も命中扱いにせず取り直す。ストリーミングの途中適用でも同じ判定で除く。配送先と学習可否は `makeDelivery` の `delivery`（`send`・`tune`）で `translateWithHeal`/`translateWith` へ渡す。
 - クライアント側は `accept()` で数値/記号/URL/1文字や対象外 subtree を事前除外する。除外範囲と閲覧専用本文の例外は DESIGN.md「重要な不変条件」に従う。

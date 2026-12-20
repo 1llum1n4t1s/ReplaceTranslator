@@ -1772,6 +1772,33 @@ test("画像の旧エラー・空結果タイマーは、再翻訳の一部成�
   }
 });
 
+test("画像の「×」表示中の再クリックが失敗・破棄・描画失敗で終わっても、ボタンの文字・title・aria名は未翻訳へ揃って戻る", async () => {
+  for (const path of ["lastError", "stale", "renderFail"]) {
+    const runtime = {};
+    const img = { src: "https://example.com/text.png", isConnected: true, closest: () => ({ querySelector: () => null }) };
+    // 直前の失敗で「×」と旧エラー文が出ている状態から再クリックする
+    const btn = { textContent: "×", title: "旧エラー", ariaLabel: "旧エラー", classList: { toggle: () => {} } };
+    const api = loadImageFunctions(["translateImg", "setBtnMode", "isTranslated", "isStaleImg", "imgErrorText"], {
+      img, btn, chrome: { runtime },
+      window: { setTimeout: () => 0 }, tr: (key, fallback) => key === "imgMarkTranslate" ? "訳" : fallback,
+      contextAlive: () => true, dbg: () => {}, rtDebug: false, dead: false,
+      loadRenderer: async () => ({ filterBlocks: blocks => blocks, renderTranslated: async () => { throw new Error("render"); } }),
+    }, `let imgRunId = 0, imageRequestSeq = 0; const target = img, MAX_IMAGE_PIXELS = 25000000;
+      const markTranslate = () => tr("imgMarkTranslate", "Tr"), markRevert = () => tr("imgMarkRevert", "Or");
+      const imageRequestIds = new WeakMap(), inflightImgs = new WeakSet(), A = { TRANSLATE_IMAGE: "TRANSLATE_IMAGE" };`);
+    runtime.sendMessage = (_msg, cb) => {
+      if (path === "lastError") runtime.lastError = { message: "closed" };
+      if (path === "stale") img.src = "https://example.com/other.png";
+      cb(path === "lastError" ? undefined : { ok: true, blocks: [{ translation: "訳文" }] });
+    };
+    await api.translateImg(img);
+    for (let i = 0; i < 5; i++) await Promise.resolve();
+    assert.equal(btn.textContent, "訳", path);
+    assert.equal(btn.title, "Translate text in image", path);
+    assert.equal(btn.ariaLabel, "Translate text in image", path);
+  }
+});
+
 test("画像のcover/contain座標はobject-positionとCSS pxのオフセットを反映する", () => {
   const api = loadImageFunctions(["objectPositionOffset", "fitDrawRect"], {});
   const top = api.fitDrawRect("cover", 200, 400, 200, 200, "50% 0%");
@@ -2033,6 +2060,7 @@ test("SPA URL変化は新しいpage runとして自動再評価または手動�
   const loadAutoGate = (autoTranslate, blacklisted) => vm.runInNewContext(`(() => {
     const settingsWriteChain = Promise.resolve();
     const getSettingsCached = async () => ({ autoTranslate, autoTranslateBlacklist: ["blocked.test"] });
+    ${functionSource(WORKER_SOURCE, "settingsAfterPendingSaves")}
     const chrome = { tabs: { get: async () => ({ url: "https://blocked.test/route" }) } };
     const AutoTranslateBlacklist = { matches: () => blacklisted };
     let restores = 0;
