@@ -26,6 +26,13 @@
   // 画像翻訳は出力(OCR+訳+bbox JSON)が大きくなりがちで生成も遅いため、上限を低めに抑える(速度/コスト優先)。
   // 文字量の多い画像(漫画・図表)では足りずに切れることがあるので、その場合はここを上げる。
   const IMAGE_MAX_OUTPUT_TOKENS = 2048;
+  // Claude Opus / Sonnet 5.6 は thinking を切れない (disabled も between_tools も 400)。OpenRouter の ID は版がドット区切り。
+  const THINKING_REQUIRED = /^(?:anthropic\/)?claude-(?:opus|sonnet)-5[.-]6(?:$|[-:])/i;
+  // thinking のトークンも出力上限に含まれるため、訳文の JSON が切れないように上限へ足す。
+  const THINKING_HEADROOM_TOKENS = 16000;
+  function outputCap(model, base) {
+    return THINKING_REQUIRED.test(model) ? base + THINKING_HEADROOM_TOKENS : base;
+  }
 
   // OpenAI 互換プロバイダ集合 (chat/completions・Bearer・usage 同形・/models 一覧・OpenAI 画像形式を共有)。
   // 新しい OpenAI 互換サービスはここに id を足すだけで buildRequest/extractContent/streamDelta/parseUsage/
@@ -239,6 +246,14 @@
    * automatic は設定未指定時の翻訳向け最小値 (従来挙動) で、popup の「自動（推奨）」が使う。
    */
   function reasoningProfile(providerId, model) {
+    const profile = lookupReasoningProfile(providerId, model);
+    if (!profile || !THINKING_REQUIRED.test(model)) return profile;
+    // 同梱表・Models API・models.dev・保存済みキャッシュのどれが OFF を載せていても出さない (保存値の none は自動値になる)。
+    const options = profile.options.filter(level => level !== "none");
+    return options.length ? makeReasoningProfile(options[0], options, profile.mode) : null;
+  }
+
+  function lookupReasoningProfile(providerId, model) {
     const m = String(model || "").toLowerCase();
     if (!m) return null;
     for (const profiles of [dynamicReasoning.get(providerId), catalogReasoning.get(providerId)]) {
@@ -305,6 +320,7 @@
       if (/^anthropic\/claude-(?:3[.-]7|haiku-4[.-]5|sonnet-4[.-]6|opus-4[.-][5-8])(?:$|[-:])/.test(m)) {
         return makeReasoningProfile("none", ["none", "low", "medium", "high"]);
       }
+      if (THINKING_REQUIRED.test(m)) return makeReasoningProfile("low", ["low", "medium", "high", "xhigh", "max"]);
       if (/^deepseek\/deepseek-v4(?:$|[-:.])/.test(m)) return makeReasoningProfile("none", ["none", "low", "high", "max"]);
       return null;
     }
@@ -544,7 +560,7 @@
     if (isOpenAICompat(providerId)) {
       // xAI(Grok) は OpenAI 互換なので chat/completions 形式を共有する。
       // 出力上限を付け、prompt injection / format drift で verbose 化したときの遅延・課金枠浪費を防ぐ。
-      const cap = maxTokensCap(providerId, MAX_OUTPUT_TOKENS);
+      const cap = maxTokensCap(providerId, outputCap(model, MAX_OUTPUT_TOKENS));
       const body = tuneReasoning(providerId, model, Object.assign({
         model,
         response_format: { type: "json_object" },
@@ -566,7 +582,7 @@
     if (providerId === "anthropic") {
       const body = tuneAnthropic(model, {
         model,
-        max_tokens: MAX_OUTPUT_TOKENS,
+        max_tokens: outputCap(model, MAX_OUTPUT_TOKENS),
         system,
         messages: [{ role: "user", content: userContent }],
       }, o.reasoningEffort);
@@ -827,7 +843,7 @@
 
     if (isOpenAICompat(providerId)) {
       // 出力上限を付け、verbose 化による課金枠の浪費を防ぐ (Anthropic/Gemini と同じ IMAGE_MAX_OUTPUT_TOKENS)。
-      const cap = maxTokensCap(providerId, IMAGE_MAX_OUTPUT_TOKENS);
+      const cap = maxTokensCap(providerId, outputCap(model, IMAGE_MAX_OUTPUT_TOKENS));
       const prompt = buildImagePrompt(o.sourceLang, o.targetLang, o);
       const body = tuneReasoning(providerId, model, Object.assign({
         model, response_format: { type: "json_object" },
@@ -845,7 +861,7 @@
     if (providerId === "anthropic") {
       const prompt = buildImagePrompt(o.sourceLang, o.targetLang, o);
       const body = tuneAnthropic(model, {
-        model, max_tokens: IMAGE_MAX_OUTPUT_TOKENS,
+        model, max_tokens: outputCap(model, IMAGE_MAX_OUTPUT_TOKENS),
         messages: [{ role: "user", content: [
           { type: "text", text: prompt },
           { type: "image", source: { type: "base64", media_type: mime, data: b64 } },

@@ -553,6 +553,14 @@ describe("ProviderApi.parseResponse", () => {
   it("anthropic joins the text parts", () => {
     assert.deepEqual(ProviderApi.parseResponse("anthropic", { content: [{ text: '{"translations":["や' }, { text: 'あ"]}' }] }), ["やあ"]);
   });
+
+  it("anthropic skips thinking blocks", () => {
+    assert.deepEqual(ProviderApi.parseResponse("anthropic", { content: [
+      { type: "thinking", thinking: "", signature: "s" },
+      { type: "redacted_thinking", data: "d" },
+      { type: "text", text: '{"translations":["やあ"]}' },
+    ] }), ["やあ"]);
+  });
 });
 
 describe("ProviderApi.parseUsage", () => {
@@ -1023,6 +1031,16 @@ describe("ProviderApi.reasoningProfile", () => {
     });
   });
 
+  describe("openrouter claude 5.6", () => {
+    it("sends low effort instead of off and adds thinking headroom", () => {
+      const models = ["anthropic/claude-opus-5.6", "anthropic/claude-sonnet-5.6"];
+      assert.deepEqual(models.map(model => {
+        const body = textBody("openrouter", model, { reasoningEffort: "none" });
+        return [body.reasoning, body.max_tokens, body.temperature];
+      }), models.map(() => [{ effort: "low" }, 24192, undefined]));
+    });
+  });
+
   describe("anthropic", () => {
     it("lists the accepted options per model family", () => {
       assert.deepEqual(["claude-sonnet-4-6", "claude-fable-5", "claude-opus-4-5", "claude-opus-4-8"].map(model => ProviderApi.reasoningProfile("anthropic", model).options), [
@@ -1062,6 +1080,28 @@ describe("ProviderApi.reasoningProfile", () => {
         catalog("claude-sonnet-5-5", []),
         catalog("claude-opus-5-5", []),
       ], [["none", "low"], ["none", "low"], ["low"], ["none", "low"], ["none", "low"], ["low"]]);
+    });
+
+    it("5.6 models never turn thinking off, whatever the saved value or the metadata says", () => {
+      const models = ["claude-opus-5-6", "claude-sonnet-5-6"];
+      const sent = () => models.map(model => reasoningFields(textBody("anthropic", model, { reasoningEffort: "none" })));
+      const low = [{ output_config: { effort: "low" } }, { output_config: { effort: "low" } }];
+      assert.deepEqual(sent(), low);
+      assert.deepEqual(models.map(model => ProviderApi.reasoningProfile("anthropic", model).options),
+        models.map(() => ["low", "medium", "high", "xhigh", "max"]));
+      ProviderApi.setReasoningModels("anthropic", models.map(id => ({ id, reasoning: { mode: "effort", options: ["none", "low", "high"] } })));
+      assert.deepEqual(sent(), low);
+      assert.deepEqual(models.map(model => ProviderApi.reasoningProfile("anthropic", model).options), models.map(() => ["low", "high"]));
+    });
+
+    it("adds thinking headroom to the output cap of 5.6 models only", () => {
+      const caps = model => [
+        textBody("anthropic", model).max_tokens,
+        ProviderApi.buildImageRequest("anthropic", { imageBase64: "D", targetLang: "ja", model, apiKey: "k" }).body.max_tokens,
+      ];
+      assert.deepEqual(["claude-opus-5-6", "claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-5"].map(caps), [
+        [24192, 18048], [24192, 18048], [8192, 2048], [8192, 2048],
+      ]);
     });
 
     it("older models have no profile", () => {

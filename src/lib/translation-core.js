@@ -39,7 +39,7 @@
       endpoint: "https://api.anthropic.com/v1/messages",
       defaultModel: "claude-haiku-4-5",
       visionModel: "claude-haiku-4-5",  // 画像翻訳は最速 vision (haiku) を既定で使う
-      models: Object.freeze(["claude-haiku-4-5", "claude-sonnet-4-6", "claude-opus-4-8"]),
+      models: Object.freeze(["claude-haiku-4-5", "claude-sonnet-5-6", "claude-opus-5-6"]),
       keyUrl: "https://console.anthropic.com/settings/keys",
     }),
     gemini: Object.freeze({

@@ -33,7 +33,11 @@
     ["o3-mini", 1.10, 4.40],
     ["o1-mini", 1.10, 4.40],
     ["o1", 15.00, 60.00],
-    // Anthropic (4.x 世代を優先: claude-haiku-4-5 / sonnet-4-6 / opus-4-8。最長一致で 4.x が当たる)
+    // Anthropic (最長一致で世代の行が当たる。OpenRouter の ID は版がドット区切り)
+    ["claude-sonnet-5-6", 2.00, 10.00],
+    ["claude-sonnet-5.6", 2.00, 10.00],
+    ["claude-opus-5-6", 4.00, 20.00],
+    ["claude-opus-5.6", 4.00, 20.00],
     ["claude-haiku-4", 1.00, 5.00],
     ["claude-sonnet-4", 3.00, 15.00],
     ["claude-opus-4", 15.00, 75.00],
