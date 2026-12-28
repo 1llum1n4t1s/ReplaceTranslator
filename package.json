@@ -13,9 +13,9 @@
     "generate-screenshots": "bun webstore/vitrina/vitrina.mjs generate"
   },
   "devDependencies": {
-    "@kagayoi/support-extension": "1.0.16",
+    "@kagayoi/support-extension": "1.0.17",
     "eslint": "^10.17.0",
-    "globals": "^17.15.0",
+    "globals": "^17.15.1",
     "web-ext": "^10.10.0"
   },
   "keywords": [
